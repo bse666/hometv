@@ -33,6 +33,31 @@ TrueNAS SCALE 24.10 ("Electric Eel") or newer: *Apps → Discover Apps → ⋮ �
 - Every video is converted to one colour space (BT.709, limited range): SD material (BT.601) is converted, HDR (HDR10/HLG) is tone mapped to SDR, and interlaced material is deinterlaced.
 - Aspect ratio and colour are detected for every file, but they are only information. A channel is only limited by format if you write a rule for it.
 
+## Web page
+
+`http://<host>:8410` shows every channel with what is on now and next, the player URLs, library statistics, which encoder is in use, which channels are being watched, and the most recent log lines ("Problems only" filters warnings and errors). **Edit channels** opens an editor for `channels.yaml` with a live preview of which videos each channel gets; saving applies the channels immediately. There is no login, so only expose the port inside your home network.
+
+## Subtitles, audio tracks and on-screen channel info
+
+- **Audio:** the track in the preferred language is used (`HOMETV_AUDIO_LANGUAGES`, by default from `HOMETV_LANGUAGE`), otherwise the file's default track. Channels can override this with `audio_language`.
+- **Subtitles** are burned into the picture when a channel (or `HOMETV_SUBTITLE_LANGUAGES`) asks for a language: `subtitles: [ger, deu, de]`. Embedded text and bitmap (PGS/DVD) subtitles work, as do files next to the video such as `Movie.de.srt` or `Movie.ger.forced.srt`. If the audio is already in that language, only *forced* subtitles are shown.
+- **On-screen display:** the channel number and name appear for a few seconds when you tune in and when a new program starts (`HOMETV_OSD_SECONDS`, `0` = off, or `osd: false` per channel).
+
+## Hardware encoding (optional)
+
+CPU encoding is the default and needs nothing. If your server has an Intel or AMD GPU (also the graphics built into most Intel CPUs), HomeTV can encode with VA-API or Intel Quick Sync and use far less CPU:
+
+1. Pass the GPU into the container and allow access to it. Find the group of the device with `stat -c %g /dev/dri/renderD128` on the host.
+   ```yaml
+   devices:
+     - /dev/dri:/dev/dri
+   group_add:
+     - "107"   # the group id from the stat command
+   ```
+2. Set `HOMETV_HWACCEL=auto` (or `vaapi` / `qsv`).
+
+At start HomeTV test-encodes a few frames. If that fails, it stays on CPU and says so in the log; the status page shows the encoder in use. If the GPU fails during playback, the channel falls back to CPU by itself.
+
 ## Media layout
 
 Any layout works. HomeTV reads a few things from paths:
@@ -101,7 +126,7 @@ A video is on a channel when it matches **any** include rule and **no** exclude 
 | `year_from`, `year_to` | year from the file name |
 | `min_minutes`, `max_minutes` | running time |
 
-Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
+Per channel you can also set `audio_language`, `subtitles` and `osd` (see below). Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
 
 ## Languages
 
@@ -129,6 +154,10 @@ To add a language, copy [`src/hometv/locales/en.json`](src/hometv/locales/en.jso
 | `HOMETV_AUDIO_BITRATE_KBPS` | `160` | AAC bitrate |
 | `HOMETV_AUDIO_LANGUAGES` | *(from language)* | preferred audio tracks, e.g. `ger,deu,eng` |
 | `HOMETV_ENCODER_THREADS` | `0` | ffmpeg threads per channel, `0` = automatic |
+| `HOMETV_SUBTITLE_LANGUAGES` | *(off)* | burn in subtitles in these languages, e.g. `ger,deu,de` |
+| `HOMETV_OSD_SECONDS` | `5` | channel number/name overlay, `0` = off |
+| `HOMETV_HWACCEL` | `none` | `none` (CPU), `auto`, `vaapi`, `qsv` |
+| `HOMETV_HW_DEVICE` | `/dev/dri/renderD128` | GPU device for hardware encoding |
 
 CPU use: each channel that someone is watching needs one encoder. At the defaults (720p, `veryfast`) a current 4-core CPU handles several channels at once. On a weak CPU, try `HOMETV_X264_PRESET=ultrafast` or `HOMETV_OUTPUT_HEIGHT=576`.
 
@@ -144,6 +173,8 @@ CPU use: each channel that someone is watching needs one encoder. At the default
 | `/poster/<media id>` | local artwork of a video |
 | `/api/channels`, `/api/channels/<n>/schedule?hours=6` | channels and schedule as JSON |
 | `/api/library`, `/api/library/stats`, `POST /api/library/scan` | library |
+| `/channels/edit`, `GET/PUT /api/channels/config`, `POST /api/channels/preview` | channel editor |
+| `/api/status`, `/api/logs?level=WARNING` | encoder, active channels, recent log lines |
 | `/docs` | interactive API documentation |
 
 ## Without Docker
@@ -160,7 +191,6 @@ pytest
 
 ## Roadmap
 
-- Hardware encoding (Intel Quick Sync / VAAPI, NVIDIA)
-- Channel management in the web page
-- Fillers between programs, on-screen channel logo
+- NVIDIA hardware encoding
+- Fillers/bumpers between programs
 - TrueNAS app catalog entry

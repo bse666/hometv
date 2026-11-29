@@ -61,6 +61,12 @@ EXAMPLE_CONFIG = """\
 #   order    interleave  - rotate between series, episodes in order (default)
 #            sequential  - library order (series by season/episode)
 #            shuffle     - new random order every cycle
+#   audio_language  preferred audio tracks, e.g. [eng, en]; default from
+#            HOMETV_LANGUAGE / HOMETV_AUDIO_LANGUAGES
+#   subtitles       burn in subtitles in these languages when a video has
+#            them, e.g. [ger, deu, de]; default off
+#   osd      show channel number and name for a few seconds when tuning
+#            in and at the start of each program (true / false)
 
 defaults:
   format: auto
@@ -83,6 +89,8 @@ channels:
   - number: 3
     name: Saturday Morning Cartoons
     format: "4:3"
+    audio_language: [eng, en]
+    subtitles: [ger, deu, de]
     include:
       - tag: [Cartoons, Animation]
       - series: "The Smurfs*"
@@ -114,6 +122,7 @@ class Item:
     hdr: bool = False
     interlaced: bool = False
     audio_streams: tuple = ()
+    subtitle_streams: tuple = ()
     plot: str | None = None
     genres: tuple[str, ...] = ()
     poster: str | None = None
@@ -130,6 +139,7 @@ class Item:
             color_standard=m.get("color_standard") or "bt709", color_range=m.get("color_range"),
             hdr=bool(m.get("hdr")), interlaced=bool(m.get("interlaced")),
             audio_streams=tuple(tuple(sorted(a.items())) for a in (m.get("audio_streams") or [])),
+            subtitle_streams=tuple(tuple(sorted(a.items())) for a in (m.get("subtitle_streams") or [])),
             plot=m.get("plot"), genres=tuple(m.get("genres") or ()), poster=m.get("poster"), rating=m.get("rating"),
         )
 
@@ -155,6 +165,10 @@ class Channel:
     format: str = "16:9"  # resolved: "16:9" or "4:3"
     order: str = "interleave"
     group: str | None = None
+    # Empty = use the global defaults.
+    audio_languages: tuple[str, ...] = ()
+    subtitle_languages: tuple[str, ...] = ()
+    osd: bool | None = None
 
     @property
     def id(self) -> str:
@@ -178,6 +192,19 @@ class ChannelSpec:
     format: str = "auto"
     order: str = "interleave"
     group: str | None = None
+    audio_languages: tuple[str, ...] = ()
+    subtitle_languages: tuple[str, ...] = ()
+    osd: bool | None = None
+
+
+def _languages(value: Any, where: str) -> tuple[str, ...]:
+    if value in (None, False, "", "off", "none"):
+        return ()
+    items = value if isinstance(value, list) else str(value).split(",")
+    langs = tuple(str(v).strip().lower() for v in items if str(v).strip())
+    if not all(l.isalpha() and 2 <= len(l) <= 3 for l in langs):
+        raise ConfigError(f"{where}: languages must be 2- or 3-letter codes like ger, deu, de, eng")
+    return langs
 
 
 # --- rule matching -------------------------------------------------------
@@ -270,10 +297,14 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
         include = _rules(raw.get("include"), f"{where} include")
         if not include:
             raise ConfigError(f"{where}: needs at least one include rule")
+        osd = raw.get("osd", defaults.get("osd"))
         specs.append(ChannelSpec(
             number=number, name=str(raw.get("name") or default_name(number)),
             include=include, exclude=_rules(raw.get("exclude"), f"{where} exclude"),
             format=fmt, order=order, group=raw.get("group"),
+            audio_languages=_languages(raw.get("audio_language", defaults.get("audio_language")), where),
+            subtitle_languages=_languages(raw.get("subtitles", defaults.get("subtitles")), where),
+            osd=None if osd is None else bool(osd),
         ))
     return specs
 
@@ -333,7 +364,10 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
                 weight[m.get("aspect") or "16:9"] += m["duration"]
             fmt = "4:3" if weight["4:3"] > weight["16:9"] else "16:9"
         items = order_items([Item.from_row(m) for m in chosen], spec.order)
-        channels.append(Channel(number=spec.number, name=spec.name, items=items, format=fmt, order=spec.order, group=spec.group))
+        channels.append(Channel(
+            number=spec.number, name=spec.name, items=items, format=fmt, order=spec.order, group=spec.group,
+            audio_languages=spec.audio_languages, subtitle_languages=spec.subtitle_languages, osd=spec.osd,
+        ))
     return channels
 
 

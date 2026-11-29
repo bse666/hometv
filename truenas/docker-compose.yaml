@@ -15,6 +15,13 @@ services:
       HOMETV_LANGUAGE: en          # or: de
       HOMETV_SCAN_INTERVAL_MINUTES: "60"
       HOMETV_X264_PRESET: veryfast # ultrafast on a weak CPU
+      HOMETV_HWACCEL: none         # auto to use an Intel/AMD GPU (see below)
     volumes:
       - /mnt/tank/media:/media:ro
       - /mnt/tank/apps/hometv:/data
+    # Optional hardware encoding: uncomment, set HOMETV_HWACCEL: auto, and
+    # use the group id from `stat -c %g /dev/dri/renderD128` in the shell.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "107"

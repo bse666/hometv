@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import db
-from .metadata import find_sidecars, read_metadata
+from .metadata import external_subtitles, find_sidecars, read_metadata
 from .naming import parse_path
 from .probe import ProbeError, probe
 
@@ -68,6 +68,7 @@ def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str,
     record.update(plot=md.plot, genres=md.genres, poster=md.poster, rating=md.rating)
     try:
         record.update(probe(path, ffprobe=ffprobe).as_dict())
+        record["subtitle_streams"] = (record.get("subtitle_streams") or []) + external_subtitles(path, sidecars.subtitles)
         record["error"] = None
     except ProbeError as exc:
         record["error"] = str(exc)[:500]

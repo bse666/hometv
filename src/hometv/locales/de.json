@@ -1,5 +1,9 @@
 {
-  "audio_languages": ["ger", "deu", "de"],
+  "audio_languages": [
+    "ger",
+    "deu",
+    "de"
+  ],
   "channel.default_name": "Kanal {number}",
   "channel.everything": "Alles",
   "ui.title": "HomeTV",
@@ -23,5 +27,24 @@
   "ui.config_source_auto": "Die Kanäle werden automatisch aus deinen Ordnern erzeugt. Für eigene Kanäle kopiere {example} nach {path}.",
   "ui.config_error": "Fehler in der Kanalkonfiguration: {error}",
   "ui.scan": "Mediathek jetzt scannen",
-  "epg.episode": "Staffel {season}, Folge {episode}"
+  "epg.episode": "Staffel {season}, Folge {episode}",
+  "ui.edit_channels": "Kanäle bearbeiten",
+  "ui.status": "Status",
+  "ui.encoder": "Video-Encoder",
+  "ui.hdr": "HDR-Tonemapping",
+  "ui.viewers": "{count} schauen zu",
+  "ui.no_active": "Gerade schaut niemand.",
+  "ui.logs": "Protokoll",
+  "ui.logs_all": "Alles",
+  "ui.logs_problems": "Nur Probleme",
+  "ui.logs_empty": "Noch keine Einträge.",
+  "ui.editor.title": "Kanäle bearbeiten",
+  "ui.editor.help": "Kanalregeln im YAML-Format. Die Vorschau zeigt, welche Videos jeder Kanal bekommt. Speichern übernimmt die Kanäle sofort, Player sehen sie beim nächsten Laden der Senderliste.",
+  "ui.editor.preview": "Vorschau",
+  "ui.editor.save": "Speichern",
+  "ui.editor.saved": "Gespeichert. Die Kanäle sind live.",
+  "ui.editor.back": "Zurück",
+  "ui.editor.videos": "Videos",
+  "ui.editor.hours": "Stunden",
+  "ui.editor.empty": "keine passenden Videos"
 }

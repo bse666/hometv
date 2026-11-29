@@ -79,3 +79,18 @@ def test_scan_uses_nfo_and_rescans_on_change(tmp_path):
     assert scan(conn, [root]).unchanged == 1
     [ch] = build(parse_config("channels: [{name: Horror, include: [{genre: horror}]}]"), db.list_media(conn))
     assert ch.items[0].genres == ("Horror",)
+
+
+def test_external_subtitle_files(tmp_path):
+    from hometv.metadata import external_subtitles
+    root = tmp_path / "media"
+    video = write(root / "Movies/Film.mkv")
+    for name in ("Film.de.srt", "Film.ger.forced.srt", "Film.srt", "Other.en.srt", "Film.en.sdh.ass"):
+        write(root / "Movies" / name, "1\n")
+    sc = find_sidecars(video, root)
+    subs = {Path(s["external"]).name: s for s in external_subtitles(video, sc.subtitles)}
+    assert set(subs) == {"Film.de.srt", "Film.ger.forced.srt", "Film.srt", "Film.en.sdh.ass"}
+    assert subs["Film.de.srt"]["language"] == "de" and not subs["Film.de.srt"]["forced"]
+    assert subs["Film.ger.forced.srt"]["forced"] and subs["Film.ger.forced.srt"]["language"] == "ger"
+    assert subs["Film.srt"]["language"] is None
+    assert subs["Film.en.sdh.ass"]["language"] == "en"

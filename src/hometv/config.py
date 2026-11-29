@@ -41,6 +41,13 @@ class Settings:
     # Preferred audio tracks, e.g. "ger,deu"; empty = from the language.
     audio_languages: str = ""
     encoder_threads: int = 0
+    # Burn in subtitles in these languages by default, e.g. "ger,deu"; empty = off.
+    subtitle_languages: str = ""
+    # Channel number/name overlay at tune-in and program start; 0 = off.
+    osd_seconds: float = 5.0
+    # none (CPU), auto, vaapi or qsv.
+    hwaccel: str = "none"
+    hw_device: str = "/dev/dri/renderD128"
 
     @property
     def db_path(self) -> Path:
@@ -74,4 +81,8 @@ class Settings:
             audio_bitrate_kbps=int(env.get("HOMETV_AUDIO_BITRATE_KBPS", defaults.audio_bitrate_kbps)),
             audio_languages=env.get("HOMETV_AUDIO_LANGUAGES", defaults.audio_languages),
             encoder_threads=int(env.get("HOMETV_ENCODER_THREADS", defaults.encoder_threads)),
+            subtitle_languages=env.get("HOMETV_SUBTITLE_LANGUAGES", defaults.subtitle_languages),
+            osd_seconds=float(env.get("HOMETV_OSD_SECONDS", defaults.osd_seconds)),
+            hwaccel=env.get("HOMETV_HWACCEL", defaults.hwaccel),
+            hw_device=env.get("HOMETV_HW_DEVICE", defaults.hw_device),
         )

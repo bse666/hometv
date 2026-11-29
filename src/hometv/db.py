@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS media (
     hdr             INTEGER NOT NULL DEFAULT 0,
     interlaced      INTEGER NOT NULL DEFAULT 0,
     audio_streams   TEXT,
+    subtitle_streams TEXT,
     plot            TEXT,
     genres          TEXT,
     poster          TEXT,
@@ -56,13 +57,14 @@ COLUMNS = [
     "series", "season", "episode", "year", "duration", "width", "height",
     "display_aspect", "aspect", "video_codec", "fps", "color_primaries",
     "color_transfer", "color_space", "color_range", "color_standard", "hdr",
-    "interlaced", "audio_streams", "plot", "genres", "poster", "rating", "sidecar_sig", "error",
+    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "poster", "rating", "sidecar_sig", "error",
 ]
 
 # Columns added after the first release: name -> SQL type.
 _MIGRATIONS = {
     "interlaced": "INTEGER NOT NULL DEFAULT 0",
     "audio_streams": "TEXT",
+    "subtitle_streams": "TEXT",
     "plot": "TEXT",
     "genres": "TEXT",
     "poster": "TEXT",
@@ -118,8 +120,9 @@ def upsert(conn: sqlite3.Connection, record: dict) -> None:
     values["hdr"] = int(bool(values.get("hdr")))
     values["interlaced"] = int(bool(values.get("interlaced")))
     values["genres"] = json.dumps(values.get("genres") or [], ensure_ascii=False)
-    if values.get("audio_streams") is not None:
-        values["audio_streams"] = json.dumps(values["audio_streams"])
+    for key in ("audio_streams", "subtitle_streams"):
+        if values.get(key) is not None:
+            values[key] = json.dumps(values[key])
     row = {c: values.get(c) for c in COLUMNS}
     placeholders = ", ".join(f":{c}" for c in COLUMNS)
     updates = ", ".join(f"{c}=excluded.{c}" for c in COLUMNS if c != "path")
@@ -141,6 +144,7 @@ def row_to_dict(row: sqlite3.Row) -> dict:
     d["interlaced"] = bool(d.get("interlaced"))
     d["audio_streams"] = json.loads(d["audio_streams"]) if d.get("audio_streams") else []
     d["genres"] = json.loads(d["genres"]) if d.get("genres") else []
+    d["subtitle_streams"] = json.loads(d["subtitle_streams"]) if d.get("subtitle_streams") else []
     return d
 
 
