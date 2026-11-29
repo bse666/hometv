@@ -1,0 +1,18 @@
+# Local use: copy .env.example to .env, set MEDIA_PATH, then
+#   docker compose up -d
+# The service is then at http://<host>:8410 (API docs: /docs).
+services:
+  hometv:
+    image: ghcr.io/bse666/hometv:latest
+    build: .
+    container_name: hometv
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${HOMETV_PORT:-8410}:8410"
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+      HOMETV_SCAN_INTERVAL_MINUTES: ${HOMETV_SCAN_INTERVAL_MINUTES:-60}
+    volumes:
+      - ${MEDIA_PATH:-./media}:/media:ro
+      - ${DATA_PATH:-./data}:/data

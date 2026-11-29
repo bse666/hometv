@@ -1,0 +1,69 @@
+import os
+
+from fastapi.testclient import TestClient
+
+from hometv import db
+from hometv.app import create_app
+from hometv.config import Settings
+from hometv.scanner import scan
+
+from .conftest import make_video, needs_ffmpeg
+
+
+@needs_ffmpeg
+def test_scan_add_update_remove(tmp_path):
+    media = tmp_path / "media"
+    a = make_video(media / "Serien/Show/Staffel 1/Show S01E01.mp4", "640x480")
+    b = make_video(media / "Filme/Film (1999).mkv", "1280x720")
+    (media / "Filme/notes.txt").write_text("ignored")
+    (media / "Filme/broken.avi").write_bytes(b"garbage")
+    conn = db.connect(tmp_path / "data/db.sqlite3")
+
+    r = scan(conn, [media], workers=2)
+    assert (r.found, r.added, r.failed) == (3, 3, 1)
+    items = {m["relpath"]: m for m in db.list_media(conn)}
+    ep = items["Serien/Show/Staffel 1/Show S01E01.mp4"]
+    assert (ep["series"], ep["season"], ep["episode"], ep["aspect"]) == ("Show", 1, 1, "4:3")
+    assert {m["aspect"] for m in items.values()} == {"4:3", "16:9"}
+    assert db.list_media(conn, aspect="16:9")[0]["year"] == 1999
+
+    r = scan(conn, [media])
+    assert (r.unchanged, r.added, r.updated) == (3, 0, 0)
+
+    make_video(a, "1280x720")  # same path, new content
+    os.utime(a, (1, 1))
+    b.unlink()
+    r = scan(conn, [media])
+    assert (r.updated, r.removed) == (1, 1)
+    assert [m["aspect"] for m in db.list_media(conn)] == ["16:9"]
+
+
+@needs_ffmpeg
+def test_empty_or_missing_root_keeps_library(tmp_path):
+    media = tmp_path / "media"
+    make_video(media / "x.mp4", "640x480")
+    conn = db.connect(tmp_path / "db.sqlite3")
+    scan(conn, [media])
+    (media / "x.mp4").rename(tmp_path / "x.mp4")  # simulate unmounted share
+    assert scan(conn, [media]).removed == 0
+    assert scan(conn, [tmp_path / "nope"]).removed == 0
+    assert len(db.list_media(conn)) == 1
+
+
+@needs_ffmpeg
+def test_api(tmp_path):
+    make_video(tmp_path / "media/Filme/a.mp4", "640x480")
+    settings = Settings(media_dirs=[tmp_path / "media"], data_dir=tmp_path / "data", scan_interval_minutes=0)
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/health").json()["status"] == "ok"
+        assert client.post("/api/library/scan").json()["found"] == 1
+        stats = client.get("/api/library/stats").json()
+        assert stats["files"] == 1 and stats["by_aspect"] == {"4:3": 1}
+        assert client.get("/api/library", params={"aspect": "4:3"}).json()[0]["category"] == "Filme"
+        assert client.get("/api/library", params={"aspect": "21:9"}).status_code == 422
+
+
+def test_settings_from_env(tmp_path):
+    s = Settings.from_env({"HOMETV_MEDIA_DIRS": f"/a{os.pathsep}/b", "HOMETV_PORT": "9000"})
+    assert [str(p) for p in s.media_dirs] == ["/a", "/b"] and s.port == 9000
+    assert Settings.from_env({}).media_dirs[0].as_posix() == "/media"

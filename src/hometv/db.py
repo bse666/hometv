@@ -1,0 +1,149 @@
+"""SQLite storage for the media library."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS media (
+    id              INTEGER PRIMARY KEY,
+    path            TEXT NOT NULL UNIQUE,
+    root            TEXT NOT NULL,
+    relpath         TEXT NOT NULL,
+    size            INTEGER NOT NULL,
+    mtime           REAL NOT NULL,
+    title           TEXT NOT NULL,
+    category        TEXT,
+    tags            TEXT NOT NULL DEFAULT '[]',
+    series          TEXT,
+    season          INTEGER,
+    episode         INTEGER,
+    year            INTEGER,
+    duration        REAL,
+    width           INTEGER,
+    height          INTEGER,
+    display_aspect  REAL,
+    aspect          TEXT,
+    video_codec     TEXT,
+    fps             REAL,
+    color_primaries TEXT,
+    color_transfer  TEXT,
+    color_space     TEXT,
+    color_range     TEXT,
+    color_standard  TEXT,
+    hdr             INTEGER NOT NULL DEFAULT 0,
+    error           TEXT,
+    scanned_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS media_aspect ON media(aspect);
+CREATE INDEX IF NOT EXISTS media_category ON media(category);
+CREATE INDEX IF NOT EXISTS media_series ON media(series, season, episode);
+"""
+
+COLUMNS = [
+    "path", "root", "relpath", "size", "mtime", "title", "category", "tags",
+    "series", "season", "episode", "year", "duration", "width", "height",
+    "display_aspect", "aspect", "video_codec", "fps", "color_primaries",
+    "color_transfer", "color_space", "color_range", "color_standard", "hdr", "error",
+]
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    with conn:
+        yield conn
+
+
+def known_files(conn: sqlite3.Connection) -> dict[str, tuple[int, float]]:
+    return {r["path"]: (r["size"], r["mtime"]) for r in conn.execute("SELECT path, size, mtime FROM media")}
+
+
+def upsert(conn: sqlite3.Connection, record: dict) -> None:
+    values = dict(record)
+    values["tags"] = json.dumps(values.get("tags") or [], ensure_ascii=False)
+    values["hdr"] = int(bool(values.get("hdr")))
+    row = {c: values.get(c) for c in COLUMNS}
+    placeholders = ", ".join(f":{c}" for c in COLUMNS)
+    updates = ", ".join(f"{c}=excluded.{c}" for c in COLUMNS if c != "path")
+    conn.execute(
+        f"INSERT INTO media ({', '.join(COLUMNS)}) VALUES ({placeholders}) "
+        f"ON CONFLICT(path) DO UPDATE SET {updates}, scanned_at=datetime('now')",
+        row,
+    )
+
+
+def delete_paths(conn: sqlite3.Connection, paths: list[str]) -> None:
+    conn.executemany("DELETE FROM media WHERE path = ?", [(p,) for p in paths])
+
+
+def row_to_dict(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    d["tags"] = json.loads(d["tags"] or "[]")
+    d["hdr"] = bool(d["hdr"])
+    return d
+
+
+def list_media(
+    conn: sqlite3.Connection,
+    *,
+    aspect: str | None = None,
+    category: str | None = None,
+    include_errors: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict]:
+    where, params = [], []
+    if not include_errors:
+        where.append("error IS NULL")
+    if aspect:
+        where.append("aspect = ?")
+        params.append(aspect)
+    if category:
+        where.append("category = ?")
+        params.append(category)
+    sql = "SELECT * FROM media"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY category, series, season, episode, title"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params += [limit, offset]
+    return [row_to_dict(r) for r in conn.execute(sql, params)]
+
+
+def stats(conn: sqlite3.Connection) -> dict:
+    total = conn.execute(
+        "SELECT COUNT(*) n, COALESCE(SUM(duration), 0) secs FROM media WHERE error IS NULL"
+    ).fetchone()
+    errors = conn.execute("SELECT COUNT(*) FROM media WHERE error IS NOT NULL").fetchone()[0]
+
+    def group(column: str) -> dict:
+        return {
+            (r[0] if r[0] is not None else "(none)"): r[1]
+            for r in conn.execute(
+                f"SELECT {column}, COUNT(*) FROM media WHERE error IS NULL GROUP BY {column} ORDER BY 2 DESC"
+            )
+        }
+
+    return {
+        "files": total["n"],
+        "hours": round(total["secs"] / 3600, 1),
+        "errors": errors,
+        "by_aspect": group("aspect"),
+        "by_category": group("category"),
+        "by_color_standard": group("color_standard"),
+        "hdr": conn.execute("SELECT COUNT(*) FROM media WHERE hdr = 1 AND error IS NULL").fetchone()[0],
+    }
