@@ -1,78 +1,160 @@
 # HomeTV
 
-Selbstgebauter Dienst, der aus lokalen Videos, Filmen und Serien thematische TV-Kanäle erzeugt und sie als IPTV-Stream im Heimnetz bereitstellt. Die Kanäle laufen „virtuell“ weiter: Wer einschaltet, landet dort, wo das Programm laut Uhrzeit gerade ist.
+HomeTV turns your own videos, movies and series into always-on TV channels and serves them as IPTV in your home network. Channels "keep running" while nobody watches: when you tune in, you land wherever the program is right now, just like broadcast TV. You switch channels in any IPTV player (VLC, Kodi, TiviMate, Jellyfin Live TV, ...).
 
-Läuft primär als Docker-Container (auch als TrueNAS-App), aber ebenso direkt mit Python auf Linux, macOS und Windows.
+Runs primarily as a Docker container (including as a TrueNAS SCALE app), and also directly with Python on Linux, macOS and Windows. No GPU needed.
 
-## Stand
+## Quick start (Docker Compose)
 
-| Schritt | Inhalt | Status |
-|---|---|---|
-| 1 | Grundgerüst, Docker, Mediathek-Scan | ✅ |
-| 2 | Kanäle (4:3 / 16:9 getrennt) und deterministischer Sendeplan | geplant |
-| 3 | IPTV-Ausgabe (M3U + XMLTV-EPG), ffmpeg-Stream mit einheitlichem Farbraum | geplant |
-| 4 | Extras: Hardware-Transcoding, Senderlogo, Weboberfläche | später |
+```bash
+cp .env.example .env     # set MEDIA_PATH, PUID/PGID, HOMETV_LANGUAGE
+docker compose up -d
+```
 
-## Mediathek
+Open `http://<host>:8410`. The page lists the channels and what is on, and shows the two URLs your IPTV player needs:
 
-Der Dienst durchsucht die Medienordner, liest mit `ffprobe` Dauer, Auflösung, Seitenverhältnis und Farbraum aus und speichert alles in SQLite (`/data/hometv.sqlite3`). Neue und geänderte Dateien werden beim nächsten Scan erkannt, gelöschte entfernt. Ein leerer oder nicht eingehängter Ordner löscht nichts aus der Mediathek.
+- Playlist: `http://<host>:8410/playlist.m3u`
+- Program guide: `http://<host>:8410/epg.xml`
 
-- **Seitenverhältnis:** aus dem *Anzeige*-Seitenverhältnis, also werden anamorphe DVD-Rips richtig erkannt. Unter 1,55 gilt als `4:3`, sonst `16:9` (inklusive Kinoformate).
-- **Farbraum:** `bt601` (SD), `bt709` (HD) oder `bt2020`, plus HDR-Erkennung (HDR10/PQ, HLG). Fehlen die Angaben in der Datei, wird wie bei Playern üblich nach Auflösung geraten.
-- **Themen:** aus der Ordnerstruktur. Der erste Ordner ist die *Kategorie*, alle weiteren werden *Tags*. Serien, Staffeln und Folgen werden aus Namen wie `S01E02` oder `1x02` erkannt.
+## TrueNAS SCALE
 
-Empfohlene Ablage:
+TrueNAS SCALE 24.10 ("Electric Eel") or newer: *Apps → Discover Apps → ⋮ → Install via YAML*, paste [`truenas/docker-compose.yaml`](truenas/docker-compose.yaml) and change the two host paths under `volumes` to your datasets. The container runs as TrueNAS' `apps` user (568:568), which needs read access to the media dataset and write access to the data dataset.
+
+## How it works
+
+1. **Library.** HomeTV scans the media folders with `ffprobe` and stores duration, resolution, display aspect ratio, colour space, HDR, interlacing and audio tracks in SQLite. New, changed and deleted files are picked up on the next scan (hourly by default). A missing or unmounted folder never wipes the library.
+2. **Channels.** Rules in `channels.yaml` decide which videos go on which channel. Without that file, HomeTV makes one channel per top-level folder plus an "everything" channel.
+3. **Schedule.** Each channel's playlist loops forever from a fixed starting point, so the clock alone decides what plays. No background work happens while nobody watches.
+4. **Streaming.** When a player tunes in, ffmpeg starts at the current position and encodes video after video into one continuous MPEG-TS stream with a fixed frame size, frame rate, BT.709 colour and stereo AAC audio. All viewers of a channel share one encoder, which stops a few seconds after the last one leaves.
+
+### Picture and colour
+
+- Videos are never cropped or stretched. 4:3 content on a 16:9 channel gets black bars left and right, and widescreen content on a 4:3 channel gets bars top and bottom. Anamorphic DVD rips are shown at their real aspect ratio.
+- Every video is converted to one colour space (BT.709, limited range): SD material (BT.601) is converted, HDR (HDR10/HLG) is tone mapped to SDR, and interlaced material is deinterlaced.
+- Aspect ratio and colour are detected for every file, but they are only information. A channel is only limited by format if you write a rule for it.
+
+## Media layout
+
+Any layout works. HomeTV reads a few things from paths:
 
 ```
 media/
-├── Serien/
-│   └── Star Trek/Staffel 1/Star Trek - S01E01 - Titel.mkv
-├── Filme/
-│   └── Science-Fiction/Alien (1979).mkv
+├── Series/
+│   └── Star Trek/Season 1/Star Trek - S01E01 - The Man Trap.mkv
+├── Movies/
+│   └── Sci-Fi/Alien (1979).mkv
 └── Cartoons/
     └── ...
 ```
 
-## Start mit Docker Compose
+- The first folder is the *category*, every folder is a *tag*.
+- Episodes are recognised from `S01E02` or `1x02`; the series name comes from the nearest folder (season folders such as `Season 1` or `Staffel 1` are skipped).
+- A year in the file name (`Alien (1979)`) becomes the year.
 
-```bash
-cp .env.example .env     # MEDIA_PATH, PUID/PGID anpassen
-docker compose up -d
+## Channels
+
+On first start HomeTV writes `channels.example.yaml` into the data folder. Copy it to `channels.yaml` in the same folder and edit it. Changes are picked up within seconds, no restart needed.
+
+```yaml
+defaults:
+  format: auto        # "16:9", "4:3" or "auto" (majority of the content)
+  order: interleave   # interleave | sequential | shuffle
+
+channels:
+  - number: 1
+    name: Series
+    include:
+      - category: Series
+
+  - number: 2
+    name: Movies
+    order: shuffle
+    include:
+      - category: Movies
+    exclude:
+      - max_minutes: 60
+
+  - number: 3
+    name: Saturday Morning Cartoons
+    format: "4:3"
+    include:
+      - tag: [Cartoons, Animation]
+      - series: "The Smurfs*"
 ```
 
-Danach erreichbar unter `http://<host>:8410`, API-Dokumentation unter `/docs`.
+A video is on a channel when it matches **any** include rule and **no** exclude rule. Inside one rule, all fields must match. Text fields accept wildcards (`*`, `?`), ignore case and may be lists.
 
-Das Image wird per GitHub Actions als `ghcr.io/bse666/hometv` gebaut (amd64 und arm64). Bis zum ersten Build auf `main` kann es mit `docker compose up -d --build` lokal gebaut werden.
+| Rule field | Matches |
+|---|---|
+| `category` | first folder below the media folder |
+| `tag` | any folder in the path |
+| `series`, `title` | series name, title |
+| `path` | path below the media folder, e.g. `Movies/Sci-Fi/*` |
+| `aspect` | `4:3` or `16:9` as detected |
+| `color_standard` | `bt601`, `bt709`, `bt2020` |
+| `hdr`, `interlaced` | `true` / `false` |
+| `year_from`, `year_to` | year from the file name |
+| `min_minutes`, `max_minutes` | running time |
 
-## TrueNAS SCALE
+Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
 
-Ab TrueNAS SCALE 24.10 („Electric Eel“): *Apps → Discover Apps → Install via YAML* und den Inhalt von [`truenas/docker-compose.yaml`](truenas/docker-compose.yaml) einfügen. Die beiden Pfade unter `volumes` auf deine Datasets anpassen. Der Container läuft als TrueNAS-Benutzer `apps` (568:568), der Lesezugriff auf das Medien-Dataset und Schreibzugriff auf das Daten-Dataset braucht.
+## Languages
 
-## Konfiguration
+The web page, generated channel names and program guide come in English (`en`) and German (`de`). Set `HOMETV_LANGUAGE=de`. The language also picks the preferred audio track (German: `ger`/`deu`/`de`), which you can override with `HOMETV_AUDIO_LANGUAGES`.
 
-| Variable | Standard | Bedeutung |
+To add a language, copy [`src/hometv/locales/en.json`](src/hometv/locales/en.json) to e.g. `fr.json`, translate the values and set `HOMETV_LANGUAGE=fr`. Missing keys fall back to English.
+
+## Configuration
+
+| Variable | Default | Meaning |
 |---|---|---|
-| `HOMETV_MEDIA_DIRS` | `/media` | Medienordner, mehrere getrennt mit `:` (Windows `;`) |
-| `HOMETV_DATA_DIR` | `/data` | Ablage für Datenbank und Zustand |
-| `HOMETV_PORT` | `8410` | HTTP-Port |
-| `HOMETV_SCAN_INTERVAL_MINUTES` | `60` | Automatischer Scan, `0` = nur beim Start |
-| `HOMETV_SCAN_WORKERS` | `4` | Parallele ffprobe-Aufrufe |
+| `HOMETV_MEDIA_DIRS` | `/media` | media folders, several separated by `:` (Windows: `;`) |
+| `HOMETV_DATA_DIR` | `/data` | database, `channels.yaml` |
+| `HOMETV_PORT` | `8410` | HTTP port |
+| `HOMETV_LANGUAGE` | `en` | `en`, `de`, or any added locale |
+| `HOMETV_BASE_URL` | *(from request)* | public address used in the playlist, e.g. `http://nas.local:8410` |
+| `HOMETV_SCAN_INTERVAL_MINUTES` | `60` | automatic rescans, `0` = only at start |
+| `HOMETV_SCAN_WORKERS` | `4` | parallel ffprobe calls |
+| `HOMETV_EPG_HOURS` | `48` | how far the program guide looks ahead |
+| `HOMETV_OUTPUT_HEIGHT` | `720` | output height; width follows the channel format (720 → 1280×720 or 960×720) |
+| `HOMETV_OUTPUT_FPS` | `25` | output frame rate |
+| `HOMETV_X264_PRESET` | `veryfast` | encoder speed vs. quality (`ultrafast` … `medium`) |
+| `HOMETV_X264_CRF` | `23` | quality, lower is better |
+| `HOMETV_MAX_BITRATE_KBPS` | `4000` | video bitrate cap |
+| `HOMETV_AUDIO_BITRATE_KBPS` | `160` | AAC bitrate |
+| `HOMETV_AUDIO_LANGUAGES` | *(from language)* | preferred audio tracks, e.g. `ger,deu,eng` |
+| `HOMETV_ENCODER_THREADS` | `0` | ffmpeg threads per channel, `0` = automatic |
 
-## API
+CPU use: each channel that someone is watching needs one encoder. At the defaults (720p, `veryfast`) a current 4-core CPU handles several channels at once. On a weak CPU, try `HOMETV_X264_PRESET=ultrafast` or `HOMETV_OUTPUT_HEIGHT=576`.
 
-| Methode | Pfad | |
-|---|---|---|
-| GET | `/health` | Lebenszeichen |
-| GET | `/api/library/stats` | Anzahl, Stunden, Verteilung nach Format, Kategorie, Farbraum |
-| GET | `/api/library?aspect=4:3&category=Serien` | Mediathek-Einträge |
-| POST | `/api/library/scan` | Scan sofort starten |
+## HTTP endpoints
 
-## Ohne Docker
+| Path | |
+|---|---|
+| `/` | status page |
+| `/playlist.m3u` | channel list for IPTV players |
+| `/epg.xml` | XMLTV program guide |
+| `/stream/<number>.ts` | live channel stream (MPEG-TS) |
+| `/logo/<number>.svg` | generated channel logo |
+| `/api/channels`, `/api/channels/<n>/schedule?hours=6` | channels and schedule as JSON |
+| `/api/library`, `/api/library/stats`, `POST /api/library/scan` | library |
+| `/docs` | interactive API documentation |
+
+## Without Docker
+
+Needs Python 3.11+ and ffmpeg/ffprobe in `PATH`.
 
 ```bash
-pip install -e '.[dev]'          # braucht ffmpeg/ffprobe im PATH
+pip install -e '.[dev]'
 hometv --media ~/Videos --data ./data scan
 hometv --media ~/Videos --data ./data list
 hometv --media ~/Videos --data ./data serve
 pytest
 ```
+
+## Roadmap
+
+- Hardware encoding (Intel Quick Sync / VAAPI, NVIDIA)
+- Channel management in the web page
+- Fillers between programs, on-screen channel logo
+- TrueNAS app catalog entry

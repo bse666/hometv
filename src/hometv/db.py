@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS media (
     color_range     TEXT,
     color_standard  TEXT,
     hdr             INTEGER NOT NULL DEFAULT 0,
+    interlaced      INTEGER NOT NULL DEFAULT 0,
+    audio_streams   TEXT,
     error           TEXT,
     scanned_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -48,8 +50,12 @@ COLUMNS = [
     "path", "root", "relpath", "size", "mtime", "title", "category", "tags",
     "series", "season", "episode", "year", "duration", "width", "height",
     "display_aspect", "aspect", "video_codec", "fps", "color_primaries",
-    "color_transfer", "color_space", "color_range", "color_standard", "hdr", "error",
+    "color_transfer", "color_space", "color_range", "color_standard", "hdr",
+    "interlaced", "audio_streams", "error",
 ]
+
+# Columns added after the first release: name -> SQL type.
+_MIGRATIONS = {"interlaced": "INTEGER NOT NULL DEFAULT 0", "audio_streams": "TEXT"}
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
@@ -58,7 +64,20 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(media)")}
+    missing = [c for c in _MIGRATIONS if c not in have]
+    if not missing:
+        return
+    with conn:
+        for column in missing:
+            conn.execute(f"ALTER TABLE media ADD COLUMN {column} {_MIGRATIONS[column]}")
+        # Force a re-probe so the new columns get filled.
+        conn.execute("UPDATE media SET mtime = -1")
 
 
 @contextmanager
@@ -75,6 +94,9 @@ def upsert(conn: sqlite3.Connection, record: dict) -> None:
     values = dict(record)
     values["tags"] = json.dumps(values.get("tags") or [], ensure_ascii=False)
     values["hdr"] = int(bool(values.get("hdr")))
+    values["interlaced"] = int(bool(values.get("interlaced")))
+    if values.get("audio_streams") is not None:
+        values["audio_streams"] = json.dumps(values["audio_streams"])
     row = {c: values.get(c) for c in COLUMNS}
     placeholders = ", ".join(f":{c}" for c in COLUMNS)
     updates = ", ".join(f"{c}=excluded.{c}" for c in COLUMNS if c != "path")
@@ -93,6 +115,8 @@ def row_to_dict(row: sqlite3.Row) -> dict:
     d = dict(row)
     d["tags"] = json.loads(d["tags"] or "[]")
     d["hdr"] = bool(d["hdr"])
+    d["interlaced"] = bool(d.get("interlaced"))
+    d["audio_streams"] = json.loads(d["audio_streams"]) if d.get("audio_streams") else []
     return d
 
 

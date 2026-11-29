@@ -26,10 +26,29 @@ class Settings:
     scan_interval_minutes: int = 60
     scan_workers: int = 4
     ffprobe: str = "ffprobe"
+    ffmpeg: str = "ffmpeg"
+    language: str = "en"
+    # Public address for links in the playlist; empty = taken from the request.
+    base_url: str = ""
+    epg_hours: int = 48
+    # Output picture and encoder (CPU-friendly defaults, no GPU needed).
+    output_height: int = 720
+    output_fps: int = 25
+    x264_preset: str = "veryfast"
+    x264_crf: int = 23
+    max_bitrate_kbps: int = 4000
+    audio_bitrate_kbps: int = 160
+    # Preferred audio tracks, e.g. "ger,deu"; empty = from the language.
+    audio_languages: str = ""
+    encoder_threads: int = 0
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "hometv.sqlite3"
+
+    @property
+    def channels_file(self) -> Path:
+        return self.data_dir / "channels.yaml"
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
@@ -43,4 +62,16 @@ class Settings:
             scan_interval_minutes=int(env.get("HOMETV_SCAN_INTERVAL_MINUTES", defaults.scan_interval_minutes)),
             scan_workers=max(1, int(env.get("HOMETV_SCAN_WORKERS", defaults.scan_workers))),
             ffprobe=env.get("HOMETV_FFPROBE", defaults.ffprobe),
+            ffmpeg=env.get("HOMETV_FFMPEG", defaults.ffmpeg),
+            language=env.get("HOMETV_LANGUAGE", defaults.language),
+            base_url=env.get("HOMETV_BASE_URL", defaults.base_url),
+            epg_hours=int(env.get("HOMETV_EPG_HOURS", defaults.epg_hours)),
+            output_height=int(env.get("HOMETV_OUTPUT_HEIGHT", defaults.output_height)),
+            output_fps=int(env.get("HOMETV_OUTPUT_FPS", defaults.output_fps)),
+            x264_preset=env.get("HOMETV_X264_PRESET", defaults.x264_preset),
+            x264_crf=int(env.get("HOMETV_X264_CRF", defaults.x264_crf)),
+            max_bitrate_kbps=int(env.get("HOMETV_MAX_BITRATE_KBPS", defaults.max_bitrate_kbps)),
+            audio_bitrate_kbps=int(env.get("HOMETV_AUDIO_BITRATE_KBPS", defaults.audio_bitrate_kbps)),
+            audio_languages=env.get("HOMETV_AUDIO_LANGUAGES", defaults.audio_languages),
+            encoder_threads=int(env.get("HOMETV_ENCODER_THREADS", defaults.encoder_threads)),
         )
