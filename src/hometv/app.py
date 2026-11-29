@@ -9,16 +9,18 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 
+import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
 from . import __version__, channels as channels_mod, db, logbuffer
 from .channels import Channel, ConfigError
 from .config import Settings
+from .editor import render_editor
 from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
 from .scanner import scan
-from .schedule import Schedule
+from .schedule import BlockSchedule, Schedule, make_schedule
 from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
 
 log = logging.getLogger(__name__)
@@ -57,7 +59,7 @@ class Registry:
             try:
                 specs, source = channels_mod.load_specs(self.settings.channels_file, media, self.t)
                 chans = channels_mod.build(specs, media)
-                self._lineup = Lineup(chans, {c.number: Schedule(c) for c in chans}, source)
+                self._lineup = Lineup(chans, {c.number: make_schedule(c) for c in chans}, source)
                 log.info("lineup: %d channels (%s)", len(chans), source)
             except ConfigError as exc:
                 # Keep the previous channels running, report the problem.
@@ -183,6 +185,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "group": ch.group, "videos": len(ch.items), "loop_hours": round(sched.cycle_length / 3600, 1),
                 "now": slot_json(sched.at(now), now),
                 "viewers": len(cs.viewers) if cs else 0,
+                "resume": ch.resume,
+                "blocks": [{"name": b.name, "time": b.label, "videos": len(b.items), "order": b.order} for b in ch.blocks],
+                "block_now": sched.current_block(now) if isinstance(sched, BlockSchedule) else 0,
             })
         return {"source": lineup.source, "error": lineup.error, "channels": out}
 
@@ -275,6 +280,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "number": c.number, "name": c.name, "format": c.format, "videos": len(c.items),
             "hours": round(sum(i.duration for i in c.items) / 3600, 1),
             "sample": [i.display_title for i in c.items[:8]],
+            "blocks": [{"name": b.name, "time": b.label, "videos": len(b.items)} for b in c.blocks],
         } for c in chans]
         empty = [{"number": sp.number, "name": sp.name, "videos": 0, "hours": 0, "sample": []}
                  for sp in specs if sp.number not in built]
@@ -286,6 +292,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         exists = f.is_file()
         return {"exists": exists, "path": str(f),
                 "text": f.read_text(encoding="utf-8") if exists else channels_mod.EXAMPLE_CONFIG}
+
+    @app.post("/api/channels/parse")
+    def parse_yaml(text: str = Body(..., media_type="text/plain")) -> dict:
+        """YAML -> JSON for the form editor."""
+        try:
+            data = yaml.safe_load(text) or {}
+            if not isinstance(data, dict):
+                raise ValueError("top level must be a mapping with 'channels'")
+        except (yaml.YAMLError, ValueError) as exc:
+            return {"ok": False, "error": str(exc), "data": None}
+        return {"ok": True, "error": None, "data": data}
+
+    @app.post("/api/channels/dump")
+    def dump_yaml(data: dict = Body(...)) -> dict:
+        """JSON from the form editor -> YAML text."""
+        return {"text": yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False, width=100)}
 
     @app.post("/api/channels/preview")
     def post_preview(text: str = Body(..., media_type="text/plain")) -> dict:
@@ -312,7 +334,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/channels/edit", response_class=HTMLResponse)
     def editor() -> str:
-        return render_editor(t)
+        return render_editor(t, STYLE)
 
     return app
 
@@ -343,11 +365,17 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
         sched = lineup.schedules[ch.number]
         cur = sched.at(now)
         nxt = sched.at(cur.end + 0.001)
-        pct = 100 * cur.offset(now) / max(cur.item.duration, 1)
+        pct = 100 * (now - cur.start) / max(cur.end - cur.start, 1)
         left = round((cur.end - now) / 60)
+        block_note = ""
+        if isinstance(sched, BlockSchedule):
+            n = sched.current_block(now)
+            if n:
+                b = ch.blocks[n - 1]
+                block_note = f"<div class=muted>▸ {e(b.name or t('ui.block'))} {e(b.label)}</div>"
         rows.append(
             f"<tr><td class=num><img src='/logo/{ch.number}.svg' alt=''></td><td><b>{e(ch.name)}</b>"
-            f"<div class=muted>{len(ch.items)} {e(t('ui.videos'))} · {e(ch.format)}</div></td>"
+            f"<div class=muted>{len(ch.items)} {e(t('ui.videos'))} · {e(ch.format)}</div>{block_note}</td>"
             f"<td>{e(cur.item.display_title)}<div class=bar><span style='width:{pct:.0f}%'></span></div>"
             f"<div class=muted>{e(t('ui.remaining', minutes=left))}</div></td>"
             f"<td class=muted>{e(nxt.item.display_title)}</td>"
@@ -400,40 +428,4 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 <p class=links><a href="/?log=INFO">{e(t('ui.logs_all'))}</a> <a href="/?log=WARNING">{e(t('ui.logs_problems'))}</a></p>
 <pre>{log_html}</pre>
 <p class=muted>HomeTV {__version__}</p>
-</main></body></html>"""
-
-
-def render_editor(t: Translator) -> str:
-    e = html.escape
-    labels = {k: t(f"ui.editor.{k}") for k in ("title", "help", "preview", "save", "saved", "back", "videos", "hours", "empty")}
-    import json as _json
-    return f"""<!doctype html>
-<html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{e(labels['title'])} · HomeTV</title>{STYLE}</head><body><main>
-<p><a href="/">← {e(labels['back'])}</a></p>
-<h1>{e(labels['title'])}</h1><p class=muted>{e(labels['help'])}</p>
-<textarea id=cfg spellcheck=false></textarea>
-<div class=row><button id=preview>{e(labels['preview'])}</button><button id=save>{e(labels['save'])}</button><span id=msg></span></div>
-<div id=out></div>
-<script>
-const L = {_json.dumps(labels)};
-const cfg = document.getElementById('cfg'), out = document.getElementById('out'), msg = document.getElementById('msg');
-const esc = s => String(s).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
-fetch('/api/channels/config').then(r => r.json()).then(d => {{ cfg.value = d.text; }});
-function show(d) {{
-  if (!d.ok) {{ msg.innerHTML = '<span class=error>' + esc(d.error || d.detail) + '</span>'; out.innerHTML = ''; return; }}
-  out.innerHTML = d.channels.map(c => '<div class=card><b>' + c.number + ' · ' + esc(c.name) + '</b> <span class=muted>' +
-    (c.videos ? c.videos + ' ' + L.videos + ', ' + c.hours + ' ' + L.hours + ' · ' + esc(c.format) : L.empty) +
-    '</span><div class=muted>' + c.sample.map(esc).join(' · ') + '</div></div>').join('');
-}}
-async function send(method, url) {{
-  msg.textContent = '…';
-  const r = await fetch(url, {{method, headers: {{'Content-Type': 'text/plain'}}, body: cfg.value}});
-  const d = await r.json();
-  if (r.status === 422) {{ show({{ok: false, error: d.detail}}); return; }}
-  show(d); msg.innerHTML = method === 'PUT' ? '<span class=ok>' + esc(L.saved) + '</span>' : '';
-}}
-document.getElementById('preview').onclick = () => send('POST', '/api/channels/preview');
-document.getElementById('save').onclick = () => send('PUT', '/api/channels/config');
-</script>
 </main></body></html>"""

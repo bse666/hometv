@@ -175,3 +175,36 @@ def test_detect_hwaccel_without_device(tmp_path):
     from hometv.stream import detect_hwaccel
     assert detect_hwaccel("ffmpeg", "none", "/dev/dri/renderD128") == "none"
     assert detect_hwaccel("ffmpeg", "auto", str(tmp_path / "missing")) == "none"
+
+
+def _first_offsets(channel, now, monkeypatch):
+    import hometv.stream as st
+    calls = []
+
+    def fake_cmd(it, **kw):
+        calls.append((it.relpath, kw["offset"], kw["length"]))
+        return ["true"]
+
+    async def fake_play(self, cmd):
+        return (len(calls) >= 2), 0, ""
+
+    monkeypatch.setattr(st, "ffmpeg_command", fake_cmd)
+    monkeypatch.setattr(st.ChannelStream, "_play", fake_play)
+    cs = ChannelStream(channel, Schedule(channel, epoch=0), OutputProfile(), "ffmpeg", clock=lambda: now)
+
+    async def run():
+        cs.subscribe()
+        await cs.task
+    asyncio.run(run())
+    return calls
+
+
+def test_resume_modes(monkeypatch):
+    items = [Item(media_id=i, path=f"/m/{i}", relpath=f"{i}.mkv", title=str(i), duration=100.0) for i in range(3)]
+    live = Channel(number=1, name="L", items=items, order="sequential")
+    assert _first_offsets(live, 130, monkeypatch)[:2] == [("1.mkv", 30, 70), ("2.mkv", 0, 100)]
+    top = Channel(number=1, name="T", items=items, order="sequential", resume="program_start")
+    assert _first_offsets(top, 130, monkeypatch)[0] == ("1.mkv", 0, 100)
+    rnd = Channel(number=1, name="R", items=items, order="sequential", resume="random")
+    first = _first_offsets(rnd, 130, monkeypatch)[0]
+    assert 0 <= first[1] <= 100 and abs(first[1] + first[2] - 100) < 1e-6

@@ -65,7 +65,7 @@ def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str,
         value = getattr(md, key)
         if value is not None:
             record[key] = value
-    record.update(plot=md.plot, genres=md.genres, poster=md.poster, rating=md.rating)
+    record.update(plot=md.plot, genres=md.genres, poster=md.poster, rating=md.rating, nfo_tags=md.tags)
     try:
         record.update(probe(path, ffprobe=ffprobe).as_dict())
         record["subtitle_streams"] = (record.get("subtitle_streams") or []) + external_subtitles(path, sidecars.subtitles)

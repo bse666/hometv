@@ -25,10 +25,11 @@ import yaml
 log = logging.getLogger(__name__)
 
 ORDERS = {"interleave", "sequential", "shuffle"}
+RESUMES = {"continuous", "random", "program_start"}
 FORMATS = {"auto", "16:9", "4:3"}
 RULE_FIELDS = {
     "category", "tag", "series", "title", "path", "genre", "aspect", "color_standard",
-    "hdr", "interlaced", "year_from", "year_to", "min_minutes", "max_minutes",
+    "hdr", "interlaced", "year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
 }
 
 EXAMPLE_CONFIG = """\
@@ -39,6 +40,7 @@ EXAMPLE_CONFIG = """\
 # A file is on a channel when it matches ANY include rule and NO exclude
 # rule. Inside one rule all fields must match. Text fields accept
 # wildcards (* and ?), are case-insensitive and may be a list.
+# Rules nest with  all: [...]  (and),  any: [...]  (or),  not: ...  (not).
 #
 # Rule fields:
 #   category        first folder below the media folder (e.g. Series)
@@ -47,6 +49,8 @@ EXAMPLE_CONFIG = """\
 #   title           title (from the file name)
 #   path            path below the media folder, e.g. "Movies/Sci-Fi/*"
 #   genre           genre from .nfo files (Kodi/Jellyfin), e.g. Comedy
+#   tag             also matches <tag> entries from .nfo files
+#   rating_min, rating_max   rating from .nfo files (0-10)
 #   aspect          "4:3" or "16:9" (as detected from the file)
 #   color_standard  bt601, bt709 or bt2020
 #   hdr, interlaced true / false
@@ -67,6 +71,15 @@ EXAMPLE_CONFIG = """\
 #            them, e.g. [ger, deu, de]; default off
 #   osd      show channel number and name for a few seconds when tuning
 #            in and at the start of each program (true / false)
+#   resume   what you see when tuning in:
+#            continuous    - wherever the program is right now (default)
+#            program_start - the current program from its beginning
+#            random        - a random point in the channel's loop
+#   blocks   daily time windows with their own content, e.g. cartoons in
+#            the morning. Outside all blocks the channel's own content
+#            plays. A block without include rules uses the channel's
+#            content (useful with its own order or exclude).
+#            Programs are cut when a block starts or ends, like on TV.
 
 defaults:
   format: auto
@@ -85,6 +98,23 @@ channels:
       - category: [Movies, Filme]
     exclude:
       - max_minutes: 60
+
+  - number: 4
+    name: Prime Time
+    resume: program_start
+    include:
+      - all:
+          - category: [Series, Serien]
+          - not: {genre: [Kids, Animation]}
+    blocks:
+      - name: Evening movie
+        start: "20:15"
+        end: "22:30"
+        order: shuffle
+        include:
+          - any:
+              - {genre: [Thriller, Crime], rating_min: 7}
+              - {category: [Movies, Filme], year_from: 1990}
 
   - number: 3
     name: Saturday Morning Cartoons
@@ -158,6 +188,31 @@ class Item:
 
 
 @dataclass
+class Block:
+    """A daily time window with its own content, e.g. 06:00-09:00 cartoons."""
+
+    start: int  # minutes after midnight
+    end: int  # minutes after midnight; smaller than start = wraps past midnight
+    items: list[Item]
+    order: str = "interleave"
+    name: str | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.start // 60:02d}:{self.start % 60:02d}-{self.end // 60:02d}:{self.end % 60:02d}"
+
+
+@dataclass
+class BlockSpec:
+    start: int
+    end: int
+    include: list[dict] = field(default_factory=list)
+    exclude: list[dict] = field(default_factory=list)
+    order: str | None = None
+    name: str | None = None
+
+
+@dataclass
 class Channel:
     number: int
     name: str
@@ -169,6 +224,8 @@ class Channel:
     audio_languages: tuple[str, ...] = ()
     subtitle_languages: tuple[str, ...] = ()
     osd: bool | None = None
+    resume: str = "continuous"
+    blocks: list[Block] = field(default_factory=list)
 
     @property
     def id(self) -> str:
@@ -195,6 +252,24 @@ class ChannelSpec:
     audio_languages: tuple[str, ...] = ()
     subtitle_languages: tuple[str, ...] = ()
     osd: bool | None = None
+    resume: str = "continuous"
+    blocks: list[BlockSpec] = field(default_factory=list)
+
+
+def parse_time(value: Any, where: str) -> int:
+    """'20:15' -> 1215 minutes after midnight ('24:00' allowed as end)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        # YAML 1.1 reads unquoted 20:15 as a base-60 number (1215).
+        if 0 <= value <= 1440:
+            return value
+    try:
+        h, m = str(value).strip().split(":")
+        minutes = int(h) * 60 + int(m)
+        if 0 <= int(m) < 60 and 0 <= minutes <= 1440:
+            return minutes
+    except (ValueError, AttributeError):
+        pass
+    raise ConfigError(f"{where}: time must look like \"06:30\" (got {value!r})")
 
 
 def _languages(value: Any, where: str) -> tuple[str, ...]:
@@ -218,52 +293,92 @@ def _text_match(patterns: Any, values: list[str | None]) -> bool:
     return any(fnmatch.fnmatchcase(v, str(p).casefold()) for p in _as_list(patterns) for v in values)
 
 
-def matches(rule: dict, m: dict) -> bool:
-    for key, want in rule.items():
-        if key == "category" and not _text_match(want, [m.get("category")]):
-            return False
-        if key == "tag" and not _text_match(want, list(m.get("tags") or [])):
-            return False
-        if key == "series" and not _text_match(want, [m.get("series")]):
-            return False
-        if key == "title" and not _text_match(want, [m.get("title")]):
-            return False
-        if key == "path" and not _text_match(want, [m.get("relpath")]):
-            return False
-        if key == "genre" and not _text_match(want, list(m.get("genres") or [])):
-            return False
-        if key == "aspect" and m.get("aspect") not in [str(a) for a in _as_list(want)]:
-            return False
-        if key == "color_standard" and not _text_match(want, [m.get("color_standard")]):
-            return False
-        if key in {"hdr", "interlaced"} and bool(m.get(key)) != bool(want):
-            return False
+GROUP_KEYS = {"all", "any", "not"}
+
+
+def _field_match(key: str, want: Any, m: dict) -> bool:
+    if key == "category":
+        return _text_match(want, [m.get("category")])
+    if key == "tag":
+        return _text_match(want, list(m.get("tags") or []) + list(m.get("nfo_tags") or []))
+    if key in {"series", "title", "color_standard"}:
+        return _text_match(want, [m.get(key)])
+    if key == "path":
+        return _text_match(want, [m.get("relpath")])
+    if key == "genre":
+        return _text_match(want, list(m.get("genres") or []))
+    if key == "aspect":
+        return m.get("aspect") in [str(a) for a in _as_list(want)]
+    if key in {"hdr", "interlaced"}:
+        return bool(m.get(key)) == bool(want)
+    if key in {"year_from", "year_to"}:
         year = m.get("year")
-        if key == "year_from" and (year is None or year < int(want)):
-            return False
-        if key == "year_to" and (year is None or year > int(want)):
-            return False
+        return year is not None and (year >= int(want) if key == "year_from" else year <= int(want))
+    if key in {"rating_min", "rating_max"}:
+        rating = m.get("rating")
+        return rating is not None and (rating >= float(want) if key == "rating_min" else rating <= float(want))
+    if key in {"min_minutes", "max_minutes"}:
         minutes = (m.get("duration") or 0) / 60
-        if key == "min_minutes" and minutes < float(want):
-            return False
-        if key == "max_minutes" and minutes > float(want):
+        return minutes >= float(want) if key == "min_minutes" else minutes <= float(want)
+    return False
+
+
+def matches(rule: dict, m: dict) -> bool:
+    """All fields of a rule must match. ``all``/``any``/``not`` nest rules:
+
+    * ``all: [rule, ...]`` - every listed rule matches
+    * ``any: [rule, ...]`` - at least one listed rule matches
+    * ``not: rule`` or ``not: [rule, ...]`` - none of them matches
+    """
+    for key, want in rule.items():
+        if key == "all":
+            if not all(matches(r, m) for r in _as_list(want)):
+                return False
+        elif key == "any":
+            if not any(matches(r, m) for r in _as_list(want)):
+                return False
+        elif key == "not":
+            if any(matches(r, m) for r in _as_list(want)):
+                return False
+        elif not _field_match(key, want, m):
             return False
     return True
 
 
 # --- config --------------------------------------------------------------
 
+_NUMERIC = {"year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes"}
+
+
+def _check_rule(rule: Any, where: str) -> None:
+    if not isinstance(rule, dict):
+        raise ConfigError(f"{where}: a rule must be a mapping like {{genre: Comedy}}")
+    unknown = set(rule) - RULE_FIELDS - GROUP_KEYS
+    if unknown:
+        raise ConfigError(f"{where}: unknown rule field(s) {', '.join(sorted(unknown))}")
+    for key, value in rule.items():
+        if key in GROUP_KEYS:
+            items = _as_list(value)
+            if not items:
+                raise ConfigError(f"{where}: '{key}' needs at least one rule")
+            for sub in items:
+                _check_rule(sub, f"{where} > {key}")
+        elif key in _NUMERIC:
+            try:
+                float(value)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"{where}: {key} must be a number") from exc
+
+
 def _rules(raw: Any, where: str) -> list[dict]:
     if raw is None:
         return []
     if isinstance(raw, dict):
         raw = [raw]
-    if not isinstance(raw, list) or not all(isinstance(r, dict) for r in raw):
+    if not isinstance(raw, list):
         raise ConfigError(f"{where}: expected a list of rules")
     for r in raw:
-        unknown = set(r) - RULE_FIELDS
-        if unknown:
-            raise ConfigError(f"{where}: unknown rule field(s) {', '.join(sorted(unknown))}")
+        _check_rule(r, where)
     return raw
 
 
@@ -298,13 +413,36 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
         if not include:
             raise ConfigError(f"{where}: needs at least one include rule")
         osd = raw.get("osd", defaults.get("osd"))
+        resume = str(raw.get("resume", defaults.get("resume", "continuous")))
+        if resume not in RESUMES:
+            raise ConfigError(f"{where}: resume must be one of {sorted(RESUMES)}")
+        blocks = []
+        raw_blocks = raw.get("blocks") or []
+        if not isinstance(raw_blocks, list):
+            raise ConfigError(f"{where}: blocks must be a list")
+        for b_i, rb in enumerate(raw_blocks, start=1):
+            bw = f"{where} block #{b_i}"
+            if not isinstance(rb, dict):
+                raise ConfigError(f"{bw}: expected a mapping with start, end and include")
+            start, end = parse_time(rb.get("start"), f"{bw} start"), parse_time(rb.get("end"), f"{bw} end")
+            if start == end:
+                raise ConfigError(f"{bw}: start and end must differ")
+            b_order = rb.get("order")
+            if b_order is not None and b_order not in ORDERS:
+                raise ConfigError(f"{bw}: order must be one of {sorted(ORDERS)}")
+            blocks.append(BlockSpec(
+                start=start, end=end % 1440 if end == 1440 and start > 0 else end,
+                include=_rules(rb.get("include"), f"{bw} include"),
+                exclude=_rules(rb.get("exclude"), f"{bw} exclude"),
+                order=b_order, name=rb.get("name"),
+            ))
         specs.append(ChannelSpec(
             number=number, name=str(raw.get("name") or default_name(number)),
             include=include, exclude=_rules(raw.get("exclude"), f"{where} exclude"),
             format=fmt, order=order, group=raw.get("group"),
             audio_languages=_languages(raw.get("audio_language", defaults.get("audio_language")), where),
             subtitle_languages=_languages(raw.get("subtitles", defaults.get("subtitles")), where),
-            osd=None if osd is None else bool(osd),
+            osd=None if osd is None else bool(osd), resume=resume, blocks=blocks,
         ))
     return specs
 
@@ -364,9 +502,23 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
                 weight[m.get("aspect") or "16:9"] += m["duration"]
             fmt = "4:3" if weight["4:3"] > weight["16:9"] else "16:9"
         items = order_items([Item.from_row(m) for m in chosen], spec.order)
+        blocks = []
+        for bs in spec.blocks:
+            if bs.include:
+                rows = [m for m in playable if any(matches(r, m) for r in bs.include)
+                        and not any(matches(r, m) for r in bs.exclude)]
+            else:  # no own rules: the channel's content, filtered by the block's excludes
+                rows = [m for m in chosen if not any(matches(r, m) for r in bs.exclude)]
+            if not rows:
+                log.warning("channel %s: block %s has no matching videos, skipping", spec.number, bs.name or bs.start)
+                continue
+            order = bs.order or spec.order
+            blocks.append(Block(start=bs.start, end=bs.end, items=order_items([Item.from_row(m) for m in rows], order),
+                                order=order, name=bs.name))
         channels.append(Channel(
             number=spec.number, name=spec.name, items=items, format=fmt, order=spec.order, group=spec.group,
             audio_languages=spec.audio_languages, subtitle_languages=spec.subtitle_languages, osd=spec.osd,
+            resume=spec.resume, blocks=blocks,
         ))
     return channels
 

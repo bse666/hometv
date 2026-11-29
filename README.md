@@ -111,7 +111,17 @@ channels:
       - series: "The Smurfs*"
 ```
 
-A video is on a channel when it matches **any** include rule and **no** exclude rule. Inside one rule, all fields must match. Text fields accept wildcards (`*`, `?`), ignore case and may be lists.
+A video is on a channel when it matches **any** include rule and **no** exclude rule. Inside one rule, all fields must match. Text fields accept wildcards (`*`, `?`), ignore case and may be lists. Rules can be nested with `all:` (and), `any:` (or) and `not:`:
+
+```yaml
+include:
+  - all:
+      - category: Series
+      - not: {genre: [Kids, Animation]}
+      - any:
+          - {year_to: 1999}
+          - {rating_min: 8}
+```
 
 | Rule field | Matches |
 |---|---|
@@ -120,6 +130,8 @@ A video is on a channel when it matches **any** include rule and **no** exclude 
 | `series`, `title` | series name, title |
 | `path` | path below the media folder, e.g. `Movies/Sci-Fi/*` |
 | `genre` | genre from `.nfo` files |
+| `tag` | also `<tag>` entries from `.nfo` files |
+| `rating_min`, `rating_max` | rating from `.nfo` files (0–10) |
 | `aspect` | `4:3` or `16:9` as detected |
 | `color_standard` | `bt601`, `bt709`, `bt2020` |
 | `hdr`, `interlaced` | `true` / `false` |
@@ -127,6 +139,36 @@ A video is on a channel when it matches **any** include rule and **no** exclude 
 | `min_minutes`, `max_minutes` | running time |
 
 Per channel you can also set `audio_language`, `subtitles` and `osd` (see below). Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
+
+### Tuning in
+
+`resume` decides what you see when you switch to a channel that nobody was watching:
+
+- `continuous` (default): wherever the program is right now, like live TV
+- `program_start`: the current program from its beginning; the channel then runs a little behind its guide until you switch away
+- `random`: a random point in the channel's loop
+
+### Time blocks
+
+Channels can have daily time windows with their own program. Outside all blocks the channel's regular content plays. Each block (and the regular content) only "runs" while it is on air, so tomorrow's morning block continues where today's stopped. Programs are cut when a block starts or ends, like a broadcaster switching on the hour. Times use the container's time zone (`TZ`); blocks may cross midnight.
+
+```yaml
+  - number: 4
+    name: Family
+    include: [{category: Series}]
+    blocks:
+      - name: Cartoons
+        start: "06:00"
+        end: "09:00"
+        include: [{tag: Cartoons}]
+      - name: Movie night
+        start: "20:15"
+        end: "22:30"
+        order: shuffle
+        include: [{category: Movies, rating_min: 7}]
+```
+
+The **Edit channels** page offers all of this as a form (rule groups with AND/OR/NOT, time blocks, order, tune-in behaviour, languages), with a YAML tab for everything else.
 
 ## Languages
 
@@ -191,6 +233,4 @@ pytest
 
 ## Roadmap
 
-- NVIDIA hardware encoding
-- Fillers/bumpers between programs
-- TrueNAS app catalog entry
+See [docs/ROADMAP.md](docs/ROADMAP.md).

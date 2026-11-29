@@ -102,3 +102,17 @@ def test_logs_status_and_channel_editor(tmp_path):
         assert (tmp_path / "data/channels.yaml").read_text() == good
         assert [c["name"] for c in client.get("/api/channels").json()["channels"]] == ["Films"]
         assert "Films" in client.get("/").text and client.get("/channels/edit").status_code == 200
+
+
+@needs_ffmpeg
+def test_editor_parse_and_dump_roundtrip(tmp_path):
+    settings = Settings(media_dirs=[tmp_path / "media"], data_dir=tmp_path / "data", scan_interval_minutes=0)
+    with TestClient(create_app(settings)) as client:
+        text = 'channels:\n  - number: 1\n    include: [{any: [{genre: Crime}, {rating_min: 8}]}]\n    blocks: [{start: "20:15", end: "22:00"}]\n'
+        parsed = client.post("/api/channels/parse", content=text, headers={"Content-Type": "text/plain"}).json()
+        assert parsed["ok"] and parsed["data"]["channels"][0]["blocks"][0]["start"] == "20:15"
+        dumped = client.post("/api/channels/dump", json=parsed["data"]).json()["text"]
+        from hometv.channels import parse_config
+        [spec] = parse_config(dumped)
+        assert spec.blocks[0].start == 1215 and spec.include == [{"any": [{"genre": "Crime"}, {"rating_min": 8}]}]
+        assert client.post("/api/channels/parse", content="channels: [", headers={"Content-Type": "text/plain"}).json()["ok"] is False
