@@ -61,8 +61,14 @@ def test_probe_real_files(tmp_path):
     sd = probe(make_video(tmp_path / "sd.mp4", "640x480"))
     assert (sd.width, sd.height, sd.aspect, sd.color_standard) == (640, 480, "4:3", "bt601")
     assert sd.duration == pytest.approx(1.0, abs=0.2)
-    hd = probe(make_video(tmp_path / "hd.mp4", "1280x720", extra=["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]))
-    assert (hd.aspect, hd.color_primaries, hd.color_standard) == ("16:9", "bt709", "bt709")
+    hd = probe(make_video(tmp_path / "hd.mp4", "1280x720"))
+    assert (hd.aspect, hd.color_standard) == ("16:9", "bt709")
+    # Colour tags must win over the resolution guess. Matroska and the
+    # H.264 VUI keep them on every ffmpeg version (MP4 depends on version).
+    tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709"]
+    tagged = probe(make_video(tmp_path / "tagged.mkv", "640x480", extra=tags))
+    assert (tagged.aspect, tagged.color_primaries, tagged.color_standard) == ("4:3", "bt709", "bt709")
 
 
 def test_probe_broken_file(tmp_path):
