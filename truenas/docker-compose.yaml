@@ -1,0 +1,17 @@
+# TrueNAS SCALE (24.10 "Electric Eel" or newer): Apps -> Discover Apps ->
+# "Install via YAML", paste this file, and adjust the two host paths.
+# 568:568 is TrueNAS' built-in "apps" user; give it read access to the
+# media dataset and write access to the data dataset.
+services:
+  hometv:
+    image: ghcr.io/bse666/hometv:latest
+    restart: unless-stopped
+    user: "568:568"
+    ports:
+      - "8410:8410"
+    environment:
+      TZ: Europe/Berlin
+      HOMETV_SCAN_INTERVAL_MINUTES: "60"
+    volumes:
+      - /mnt/tank/media:/media:ro
+      - /mnt/tank/apps/hometv:/data
