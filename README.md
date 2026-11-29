@@ -51,6 +51,10 @@ media/
 - Episodes are recognised from `S01E02` or `1x02`; the series name comes from the nearest folder (season folders such as `Season 1` or `Staffel 1` are skipped).
 - A year in the file name (`Alien (1979)`) becomes the year.
 
+### NFO files and artwork
+
+If your library was organised with Kodi, Jellyfin, Emby, tinyMediaManager, Sonarr or Radarr, HomeTV also reads their `.nfo` files: `<video>.nfo` or `movie.nfo` (title, plot, year, genres, rating, season/episode) and `tvshow.nfo` in a series folder (series name, genres, plot). Posters come from `<video>-poster.jpg`, `<video>-thumb.jpg`, `poster.jpg`, `folder.jpg` or `cover.jpg`, or from a poster URL in the NFO. NFO values win over what the file name suggests. All of it shows up in the program guide, and genres can be used in channel rules (`genre: Comedy`). Changed NFO or artwork files are picked up on the next scan.
+
 ## Channels
 
 On first start HomeTV writes `channels.example.yaml` into the data folder. Copy it to `channels.yaml` in the same folder and edit it. Changes are picked up within seconds, no restart needed.
@@ -90,6 +94,7 @@ A video is on a channel when it matches **any** include rule and **no** exclude 
 | `tag` | any folder in the path |
 | `series`, `title` | series name, title |
 | `path` | path below the media folder, e.g. `Movies/Sci-Fi/*` |
+| `genre` | genre from `.nfo` files |
 | `aspect` | `4:3` or `16:9` as detected |
 | `color_standard` | `bt601`, `bt709`, `bt2020` |
 | `hdr`, `interlaced` | `true` / `false` |
@@ -136,6 +141,7 @@ CPU use: each channel that someone is watching needs one encoder. At the default
 | `/epg.xml` | XMLTV program guide |
 | `/stream/<number>.ts` | live channel stream (MPEG-TS) |
 | `/logo/<number>.svg` | generated channel logo |
+| `/poster/<media id>` | local artwork of a video |
 | `/api/channels`, `/api/channels/<n>/schedule?hours=6` | channels and schedule as JSON |
 | `/api/library`, `/api/library/stats`, `POST /api/library/scan` | library |
 | `/docs` | interactive API documentation |

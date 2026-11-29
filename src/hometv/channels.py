@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 ORDERS = {"interleave", "sequential", "shuffle"}
 FORMATS = {"auto", "16:9", "4:3"}
 RULE_FIELDS = {
-    "category", "tag", "series", "title", "path", "aspect", "color_standard",
+    "category", "tag", "series", "title", "path", "genre", "aspect", "color_standard",
     "hdr", "interlaced", "year_from", "year_to", "min_minutes", "max_minutes",
 }
 
@@ -46,6 +46,7 @@ EXAMPLE_CONFIG = """\
 #   series          series name (from folders or S01E02 file names)
 #   title           title (from the file name)
 #   path            path below the media folder, e.g. "Movies/Sci-Fi/*"
+#   genre           genre from .nfo files (Kodi/Jellyfin), e.g. Comedy
 #   aspect          "4:3" or "16:9" (as detected from the file)
 #   color_standard  bt601, bt709 or bt2020
 #   hdr, interlaced true / false
@@ -113,6 +114,10 @@ class Item:
     hdr: bool = False
     interlaced: bool = False
     audio_streams: tuple = ()
+    plot: str | None = None
+    genres: tuple[str, ...] = ()
+    poster: str | None = None
+    rating: float | None = None
 
     @classmethod
     def from_row(cls, m: dict) -> "Item":
@@ -125,6 +130,7 @@ class Item:
             color_standard=m.get("color_standard") or "bt709", color_range=m.get("color_range"),
             hdr=bool(m.get("hdr")), interlaced=bool(m.get("interlaced")),
             audio_streams=tuple(tuple(sorted(a.items())) for a in (m.get("audio_streams") or [])),
+            plot=m.get("plot"), genres=tuple(m.get("genres") or ()), poster=m.get("poster"), rating=m.get("rating"),
         )
 
     @property
@@ -196,6 +202,8 @@ def matches(rule: dict, m: dict) -> bool:
         if key == "title" and not _text_match(want, [m.get("title")]):
             return False
         if key == "path" and not _text_match(want, [m.get("relpath")]):
+            return False
+        if key == "genre" and not _text_match(want, list(m.get("genres") or [])):
             return False
         if key == "aspect" and m.get("aspect") not in [str(a) for a in _as_list(want)]:
             return False

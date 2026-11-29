@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import db
+from .metadata import find_sidecars, read_metadata
 from .naming import parse_path
 from .probe import ProbeError, probe
 
@@ -46,7 +47,7 @@ def iter_videos(root: Path):
                 yield Path(dirpath) / name
 
 
-def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str) -> dict:
+def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str, sidecars=None) -> dict:
     rel = path.relative_to(root)
     record = {
         "path": str(path),
@@ -56,6 +57,15 @@ def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str)
         "mtime": mtime,
         **parse_path(rel).__dict__,
     }
+    sidecars = sidecars or find_sidecars(path, root)
+    record["sidecar_sig"] = sidecars.signature()
+    md = read_metadata(sidecars)
+    # NFO values win over what the file name suggests.
+    for key in ("title", "series", "season", "episode", "year"):
+        value = getattr(md, key)
+        if value is not None:
+            record[key] = value
+    record.update(plot=md.plot, genres=md.genres, poster=md.poster, rating=md.rating)
     try:
         record.update(probe(path, ffprobe=ffprobe).as_dict())
         record["error"] = None
@@ -76,8 +86,9 @@ def scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str = "ffprobe
 def _scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str, workers: int) -> ScanResult:
     result = ScanResult()
     known = db.known_files(conn)
+    signatures = db.sidecar_signatures(conn)
     seen: set[str] = set()
-    todo: list[tuple[Path, Path, int, float]] = []
+    todo: list[tuple] = []
     reachable_roots: list[str] = []
 
     for root in roots:
@@ -95,10 +106,11 @@ def _scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str, workers:
             seen.add(key)
             found_here += 1
             result.found += 1
-            if known.get(key) == (st.st_size, st.st_mtime):
+            sidecars = find_sidecars(path, root)
+            if known.get(key) == (st.st_size, st.st_mtime) and signatures.get(key) == sidecars.signature():
                 result.unchanged += 1
                 continue
-            todo.append((path, root, st.st_size, st.st_mtime))
+            todo.append((path, root, st.st_size, st.st_mtime, sidecars))
         # An empty root usually means a share that is not mounted right now.
         if found_here:
             reachable_roots.append(str(root))
@@ -106,7 +118,8 @@ def _scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str, workers:
             log.warning("no videos found in %s, keeping its library entries", root)
 
     def work(item):
-        return _build_record(*item, ffprobe=ffprobe)
+        path, root_, size, mtime, sidecars = item
+        return _build_record(path, root_, size, mtime, ffprobe, sidecars)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for record in pool.map(work, todo):

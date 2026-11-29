@@ -53,6 +53,10 @@ def test_m3u_and_epg():
     epg = xmltv([Schedule(ch, epoch=0)], 0, 300, Translator("de"), "http://nas:8410").decode()
     assert "<title lang=\"de\">Show</title>" in epg and "Staffel 1, Folge 3" in epg
     assert epg.count("<programme") == 5
+    ch2 = Channel(number=3, name="M", items=[item(plot="Plot.", genres=("Horror",), poster="/m/p.jpg", rating=8.5)])
+    epg2 = xmltv([Schedule(ch2, epoch=0)], 0, 60, Translator("en"), "http://nas:8410").decode()
+    assert "<desc lang=\"en\">Plot.</desc>" in epg2 and "<category lang=\"en\">Horror</category>" in epg2
+    assert 'src="http://nas:8410/poster/1"' in epg2 and "8.5/10" in epg2
 
 
 def test_translator_fallback():
