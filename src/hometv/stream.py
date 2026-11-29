@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 import logging
 import shutil
 import subprocess
@@ -414,9 +415,26 @@ class ChannelStream:
         first = True
         workdir = tempfile.mkdtemp(prefix="hometv-")
         try:
-            for slot in self.schedule.iter_from(self.clock()):
-                offset = slot.offset(self.clock()) if first else 0.0
-                length = slot.item.duration - offset
+            now = self.clock()
+            resume = getattr(self.channel, "resume", "continuous")
+            slots = self.schedule.iter_from(now)
+            if resume == "random":
+                # Pretend it is a random moment of the loop (or of the last day for
+                # channels with time blocks) and play on from there.
+                span = max(self.schedule.cycle_length, 86400.0 if getattr(self.channel, "blocks", None) else 0.0)
+                picked = now - random.uniform(0, span)
+                shift = now - picked
+                slots = (Slot(s.item, s.start + shift, s.end + shift, s.skip) for s in self.schedule.iter_from(picked))
+            for slot in slots:
+                if first and resume == "program_start":
+                    offset = slot.skip  # from the top of the program (or where its time block began)
+                    length = slot.end - slot.start
+                elif first:
+                    offset = slot.offset(now)
+                    length = slot.end - max(now, slot.start)
+                else:
+                    offset = slot.skip
+                    length = slot.end - slot.start
                 if length < 0.5:
                     continue
                 self.current = slot

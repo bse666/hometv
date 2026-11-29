@@ -1,3 +1,3 @@
 """HomeTV: themed, always-running TV channels from local video files."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

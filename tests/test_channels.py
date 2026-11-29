@@ -86,5 +86,52 @@ def test_config_errors(text, error):
 
 def test_example_config_is_valid():
     specs = parse_config(EXAMPLE_CONFIG)
-    assert [s.number for s in specs] == [1, 2, 3]
+    assert [s.number for s in specs] == [1, 2, 4, 3]
+    assert specs[2].blocks[0].start == 20 * 60 + 15 and specs[2].resume == "program_start"
     assert parse_config("channels: [{include: [{}]}]", lambda n: f"Kanal {n}")[0].name == "Kanal 1"
+
+
+def test_nested_rules():
+    rule = {"all": [{"category": "Movies"}, {"any": [{"year_to": 1980}, {"min_minutes": 100}]}], "not": {"title": "Short"}}
+    assert matches(rule, LIB[3])  # Alien: 1979, 116 min
+    assert not matches(rule, LIB[4])  # Short: excluded
+    assert not matches({"not": [{"category": "Movies"}, {"category": "Series"}]}, LIB[0])
+    assert matches({"any": [{"category": "Nope"}, {"series": "Show B"}]}, LIB[2])
+
+
+def test_rating_and_nfo_tags():
+    m = media(9, "Movies/x.mkv", rating=7.5, nfo_tags=["Christmas"])
+    assert matches({"rating_min": 7, "rating_max": 8}, m)
+    assert not matches({"rating_min": 8}, m)
+    assert not matches({"rating_min": 1}, LIB[0])  # no rating -> no match
+    assert matches({"tag": "christmas"}, m)
+
+
+def test_nested_rule_validation():
+    with pytest.raises(ConfigError, match="unknown rule field"):
+        parse_config("channels: [{include: [{any: [{colour: red}]}]}]")
+    with pytest.raises(ConfigError, match="needs at least one"):
+        parse_config("channels: [{include: [{all: []}]}]")
+    with pytest.raises(ConfigError, match="must be a number"):
+        parse_config("channels: [{include: [{rating_min: high}]}]")
+
+
+def test_blocks_and_resume_config():
+    [spec] = parse_config("""
+channels:
+  - name: Day
+    resume: program_start
+    include: [{category: Series}]
+    blocks:
+      - {start: "06:00", end: "09:30", include: [{category: Movies}], order: shuffle}
+      - {start: "23:00", end: "01:00"}
+      - {start: 20:15, end: "24:00"}
+""")
+    assert [(b.start, b.end) for b in spec.blocks] == [(360, 570), (1380, 60), (1215, 0)]
+    chans = build([spec], LIB)
+    assert [len(b.items) for b in chans[0].blocks] == [2, 3, 3]
+    assert chans[0].blocks[0].order == "shuffle" and chans[0].resume == "program_start"
+    for bad, msg in [("resume: later", "resume"), ("blocks: [{start: '25:00', end: '26:00'}]", "time must"),
+                     ("blocks: [{start: '06:00', end: '06:00'}]", "differ")]:
+        with pytest.raises(ConfigError, match=msg):
+            parse_config(f"channels: [{{include: [{{}}], {bad}}}]")

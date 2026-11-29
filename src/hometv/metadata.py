@@ -61,6 +61,7 @@ class Metadata:
     genres: list[str] = field(default_factory=list)
     poster: str | None = None  # local path or http(s) URL
     rating: float | None = None
+    tags: list[str] = field(default_factory=list)
 
 
 def _first_existing(candidates) -> Path | None:
@@ -165,6 +166,7 @@ def read_metadata(sidecars: Sidecars) -> Metadata:
         md.genres = [g.text.strip() for g in show.findall("genre") if g.text and g.text.strip()]
         md.plot = _text(show, "plot") or _text(show, "outline")
         md.poster = _poster_from_nfo(show)
+        md.tags = [t.text.strip() for t in show.findall("tag") if t.text and t.text.strip()]
     el = _parse_xml(sidecars.nfo) if sidecars.nfo else None
     if el is not None:
         md.title = _text(el, "title") or md.title
@@ -180,6 +182,7 @@ def read_metadata(sidecars: Sidecars) -> Metadata:
         md.plot = _text(el, "plot") or _text(el, "outline") or md.plot
         genres = [g.text.strip() for g in el.findall("genre") if g.text and g.text.strip()]
         md.genres = genres or md.genres
+        md.tags = [t.text.strip() for t in el.findall("tag") if t.text and t.text.strip()] or md.tags
         md.poster = _poster_from_nfo(el) or md.poster
         rating = _text(el, "rating") or _text(el, "ratings/rating/value")
         try:

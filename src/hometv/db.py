@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS media (
     subtitle_streams TEXT,
     plot            TEXT,
     genres          TEXT,
+    nfo_tags        TEXT,
     poster          TEXT,
     rating          REAL,
     sidecar_sig     TEXT,
@@ -57,7 +58,7 @@ COLUMNS = [
     "series", "season", "episode", "year", "duration", "width", "height",
     "display_aspect", "aspect", "video_codec", "fps", "color_primaries",
     "color_transfer", "color_space", "color_range", "color_standard", "hdr",
-    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "poster", "rating", "sidecar_sig", "error",
+    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "nfo_tags", "poster", "rating", "sidecar_sig", "error",
 ]
 
 # Columns added after the first release: name -> SQL type.
@@ -67,6 +68,7 @@ _MIGRATIONS = {
     "subtitle_streams": "TEXT",
     "plot": "TEXT",
     "genres": "TEXT",
+    "nfo_tags": "TEXT",
     "poster": "TEXT",
     "rating": "REAL",
     "sidecar_sig": "TEXT",
@@ -120,6 +122,7 @@ def upsert(conn: sqlite3.Connection, record: dict) -> None:
     values["hdr"] = int(bool(values.get("hdr")))
     values["interlaced"] = int(bool(values.get("interlaced")))
     values["genres"] = json.dumps(values.get("genres") or [], ensure_ascii=False)
+    values["nfo_tags"] = json.dumps(values.get("nfo_tags") or [], ensure_ascii=False)
     for key in ("audio_streams", "subtitle_streams"):
         if values.get(key) is not None:
             values[key] = json.dumps(values[key])
@@ -144,6 +147,7 @@ def row_to_dict(row: sqlite3.Row) -> dict:
     d["interlaced"] = bool(d.get("interlaced"))
     d["audio_streams"] = json.loads(d["audio_streams"]) if d.get("audio_streams") else []
     d["genres"] = json.loads(d["genres"]) if d.get("genres") else []
+    d["nfo_tags"] = json.loads(d["nfo_tags"]) if d.get("nfo_tags") else []
     d["subtitle_streams"] = json.loads(d["subtitle_streams"]) if d.get("subtitle_streams") else []
     return d
 
