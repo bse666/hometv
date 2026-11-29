@@ -106,3 +106,72 @@ def test_stream_crosses_video_boundaries(tmp_path):
     size = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",
                            "-of", "csv=p=0", str(out)], capture_output=True, text=True, check=True).stdout.strip()
     assert size.split()[0] == "426,240"
+
+
+def _subs(*specs):
+    return tuple(tuple(sorted(s.items())) for s in specs)
+
+
+def test_subtitle_choice():
+    eng_audio = (tuple({"index": 1, "language": "eng"}.items()),)
+    ger_audio = (tuple({"index": 1, "language": "ger"}.items()),)
+    subs = _subs(
+        {"index": 2, "position": 0, "language": "ger", "codec": "subrip", "forced": True},
+        {"index": 3, "position": 1, "language": "ger", "codec": "subrip", "forced": False},
+        {"index": 4, "position": 2, "language": "eng", "codec": "hdmv_pgs_subtitle", "forced": False},
+    )
+    from hometv.stream import pick_subtitle
+    full = pick_subtitle(item(audio_streams=eng_audio, subtitle_streams=subs), ("ger",), "eng")
+    assert (full.index, full.position, full.image) == (3, 1, False)
+    # Audio already German: only forced German subtitles.
+    forced = pick_subtitle(item(audio_streams=ger_audio, subtitle_streams=subs), ("ger",), "ger")
+    assert forced.index == 2
+    assert pick_subtitle(item(subtitle_streams=subs), ("eng",), None).image is True
+    assert pick_subtitle(item(subtitle_streams=subs), (), None) is None
+    assert pick_subtitle(item(subtitle_streams=subs), ("fra",), None) is None
+
+
+def test_filter_graph_with_subtitles_osd_and_hw(tmp_path):
+    from hometv.stream import SubtitleChoice
+    text = SubtitleChoice(index=3, position=1, external=None, image=False)
+    g = video_filter(item(), 1280, 720, 25, True, subtitle=text, subtitle_file="/tmp/x/sub.mkv", offset=30,
+                     osd_file="/tmp/x/osd.txt", osd_seconds=5)
+    assert g.startswith("[0:v]") and g.endswith("[vout]")
+    assert "setpts=PTS+30.000/TB,subtitles=filename=/tmp/x/sub.mkv:si=1,setpts=PTS-STARTPTS" in g
+    assert "drawtext=" in g and "textfile=/tmp/x/osd.txt" in g and "enable=lt(t\\,5)" in g
+    image = SubtitleChoice(index=4, position=2, external=None, image=True)
+    assert video_filter(item(), 1280, 720, 25, True, subtitle=image).startswith("[0:v][0:4]overlay=")
+    assert video_filter(item(), 1280, 720, 25, True, hw_upload="format=nv12,hwupload").endswith(",format=nv12,hwupload[vout]")
+
+
+def test_command_per_channel_languages_and_workdir(tmp_path):
+    audio = (tuple({"index": 1, "language": "eng"}.items()), tuple({"index": 2, "language": "ger"}.items()))
+    subs = _subs({"external": str(tmp_path / "a.de.srt"), "language": "de", "codec": "srt", "forced": False})
+    (tmp_path / "a.de.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    ch = Channel(number=7, name="English", items=[], audio_languages=("eng",), subtitle_languages=("de",))
+    cmd = ffmpeg_command(item(audio_streams=audio, subtitle_streams=subs), channel=ch, offset=0, length=10,
+                         ts_offset=0, profile=OutputProfile(audio_languages=("ger",)), workdir=str(work), show_osd=True)
+    joined = " ".join(cmd)
+    assert "-map 0:1" in joined  # channel prefers English over the global German
+    assert (work / "sub.srt").is_symlink() and "subtitles=filename=" + str(work / "sub.srt") in joined
+    assert (work / "osd.txt").read_text() == "7  English"
+    quiet = Channel(number=8, name="Q", items=[], osd=False)
+    assert "drawtext" not in " ".join(ffmpeg_command(item(), channel=quiet, offset=0, length=10, ts_offset=0,
+                                                     profile=OutputProfile(), workdir=str(work), show_osd=True))
+
+
+def test_hw_encoder_args():
+    from hometv.stream import _hw_global_args, _video_encoder_args
+    vaapi = OutputProfile(hwaccel="vaapi")
+    assert _hw_global_args(vaapi) == ["-vaapi_device", "/dev/dri/renderD128"]
+    assert "h264_vaapi" in _video_encoder_args(vaapi, 50)
+    assert "h264_qsv" in _video_encoder_args(OutputProfile(hwaccel="qsv"), 50)
+    assert "libx264" in _video_encoder_args(OutputProfile(), 50)
+
+
+def test_detect_hwaccel_without_device(tmp_path):
+    from hometv.stream import detect_hwaccel
+    assert detect_hwaccel("ffmpeg", "none", "/dev/dri/renderD128") == "none"
+    assert detect_hwaccel("ffmpeg", "auto", str(tmp_path / "missing")) == "none"

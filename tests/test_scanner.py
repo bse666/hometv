@@ -82,3 +82,23 @@ def test_migration_from_first_schema(tmp_path):
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(media)")}
     assert {"interlaced", "audio_streams"} <= cols
     assert db.known_files(conn)["/m/a"] == (1, -1)  # forces a re-probe
+
+
+@needs_ffmpeg
+def test_logs_status_and_channel_editor(tmp_path):
+    make_video(tmp_path / "media/Movies/a.mp4", "640x480")
+    settings = Settings(media_dirs=[tmp_path / "media"], data_dir=tmp_path / "data", scan_interval_minutes=0)
+    with TestClient(create_app(settings)) as client:
+        client.post("/api/library/scan")
+        assert client.get("/api/status").json()["encoder"] == "libx264 (CPU)"
+        assert any("scan finished" in r["message"] for r in client.get("/api/logs").json())
+        assert client.get("/api/channels/config").json()["exists"] is False
+        good = "channels:\n  - number: 4\n    name: Films\n    include: [{category: Movies}]\n"
+        prev = client.post("/api/channels/preview", content=good, headers={"Content-Type": "text/plain"}).json()
+        assert prev["ok"] and prev["channels"][0]["videos"] == 1
+        bad = client.put("/api/channels/config", content="channels: [{}]", headers={"Content-Type": "text/plain"})
+        assert bad.status_code == 422
+        assert client.put("/api/channels/config", content=good, headers={"Content-Type": "text/plain"}).status_code == 200
+        assert (tmp_path / "data/channels.yaml").read_text() == good
+        assert [c["name"] for c in client.get("/api/channels").json()["channels"]] == ["Films"]
+        assert "Films" in client.get("/").text and client.get("/channels/edit").status_code == 200

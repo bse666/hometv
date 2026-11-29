@@ -51,6 +51,8 @@ class VideoInfo:
     interlaced: bool = False
     # Audio tracks in file order: [{"index": <ffmpeg stream index>, "language": "ger", "channels": 2}]
     audio_streams: list = None  # type: ignore[assignment]
+    # Embedded subtitles: [{"index": 3, "position": 0, "language": "ger", "codec": "subrip", "forced": False}]
+    subtitle_streams: list = None  # type: ignore[assignment]
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -144,6 +146,18 @@ def parse_ffprobe(data: dict) -> VideoInfo:
             }
             for a in data.get("streams", [])
             if a.get("codec_type") == "audio" and "index" in a
+        ],
+        subtitle_streams=[
+            {
+                "index": int(st["index"]),
+                "position": pos,  # n-th subtitle stream, as the subtitles filter counts
+                "language": ((st.get("tags") or {}).get("language") or "").lower() or None,
+                "codec": st.get("codec_name"),
+                "forced": bool((st.get("disposition") or {}).get("forced")),
+                "default": bool((st.get("disposition") or {}).get("default")),
+            }
+            for pos, st in enumerate(x for x in data.get("streams", []) if x.get("codec_type") == "subtitle")
+            if "index" in st
         ],
     )
 

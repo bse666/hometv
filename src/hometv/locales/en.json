@@ -1,5 +1,8 @@
 {
-  "audio_languages": ["eng", "en"],
+  "audio_languages": [
+    "eng",
+    "en"
+  ],
   "channel.default_name": "Channel {number}",
   "channel.everything": "Everything",
   "ui.title": "HomeTV",
@@ -23,5 +26,24 @@
   "ui.config_source_auto": "Channels are created automatically from your folders. To define your own, copy {example} to {path}.",
   "ui.config_error": "Channel configuration error: {error}",
   "ui.scan": "Scan library now",
-  "epg.episode": "Season {season}, episode {episode}"
+  "epg.episode": "Season {season}, episode {episode}",
+  "ui.edit_channels": "Edit channels",
+  "ui.status": "Status",
+  "ui.encoder": "Video encoder",
+  "ui.hdr": "HDR tone mapping",
+  "ui.viewers": "{count} watching",
+  "ui.no_active": "No channel is being watched right now.",
+  "ui.logs": "Log",
+  "ui.logs_all": "All",
+  "ui.logs_problems": "Problems only",
+  "ui.logs_empty": "No log entries yet.",
+  "ui.editor.title": "Edit channels",
+  "ui.editor.help": "Channel rules in YAML. Preview shows which videos each channel gets. Saving applies the channels immediately; players pick them up on their next playlist refresh.",
+  "ui.editor.preview": "Preview",
+  "ui.editor.save": "Save",
+  "ui.editor.saved": "Saved. Channels are live.",
+  "ui.editor.back": "Back",
+  "ui.editor.videos": "videos",
+  "ui.editor.hours": "hours",
+  "ui.editor.empty": "no matching videos"
 }

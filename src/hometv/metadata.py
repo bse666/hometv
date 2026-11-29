@@ -22,6 +22,9 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+SUBTITLE_EXTS = (".srt", ".ass", ".ssa", ".vtt")
+# Two/three-letter codes as used in "Movie.de.srt" / "Movie.ger.forced.srt".
+_LANG = re.compile(r"^[a-z]{2,3}$")
 _ROOTS = ("movie", "episodedetails", "tvshow", "musicvideo")
 
 
@@ -30,11 +33,12 @@ class Sidecars:
     nfo: Path | None = None
     show_nfo: Path | None = None
     poster: Path | None = None
+    subtitles: list[Path] = field(default_factory=list)
 
     def signature(self) -> str:
         """Changes whenever one of the files changes, so rescans pick it up."""
         parts = []
-        for p in (self.nfo, self.show_nfo, self.poster):
+        for p in (self.nfo, self.show_nfo, self.poster, *self.subtitles):
             if p is None:
                 parts.append("-")
                 continue
@@ -89,7 +93,30 @@ def find_sidecars(video: Path, root: Path) -> Sidecars:
     candidates = [folder / f"{n}{ext}" for n in poster_names for ext in IMAGE_EXTS]
     if show_dir is not None:
         candidates += [show_dir / f"{n}{ext}" for n in ("poster", "folder", "cover") for ext in IMAGE_EXTS]
-    return Sidecars(nfo=nfo, show_nfo=show_nfo, poster=_first_existing(candidates))
+    subtitles = []
+    try:
+        for f in sorted(folder.iterdir()):
+            if f.suffix.lower() in SUBTITLE_EXTS and (f.stem == stem or f.stem.startswith(stem + ".")):
+                subtitles.append(f)
+    except OSError:
+        pass
+    return Sidecars(nfo=nfo, show_nfo=show_nfo, poster=_first_existing(candidates), subtitles=subtitles)
+
+
+def external_subtitles(video: Path, files: list[Path]) -> list[dict]:
+    """Describe subtitle files like the embedded ones (language, forced)."""
+    out = []
+    for f in files:
+        tags = [t.lower() for t in f.stem[len(video.stem):].split(".") if t]
+        language = next((t for t in tags if _LANG.match(t) and t not in {"sdh", "cc"}), None)
+        out.append({
+            "external": str(f),
+            "language": language,
+            "codec": f.suffix.lower().lstrip("."),
+            "forced": "forced" in tags,
+            "default": "default" in tags,
+        })
+    return out
 
 
 def _parse_xml(path: Path) -> ET.Element | None:

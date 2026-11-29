@@ -16,6 +16,14 @@ services:
       HOMETV_SCAN_INTERVAL_MINUTES: ${HOMETV_SCAN_INTERVAL_MINUTES:-60}
       HOMETV_X264_PRESET: ${HOMETV_X264_PRESET:-veryfast}
       HOMETV_OUTPUT_HEIGHT: ${HOMETV_OUTPUT_HEIGHT:-720}
+      HOMETV_SUBTITLE_LANGUAGES: ${HOMETV_SUBTITLE_LANGUAGES:-}
+      HOMETV_HWACCEL: ${HOMETV_HWACCEL:-none}
     volumes:
       - ${MEDIA_PATH:-./media}:/media:ro
       - ${DATA_PATH:-./data}:/data
+    # Optional hardware encoding (Intel/AMD GPU): uncomment, set
+    # HOMETV_HWACCEL=auto and RENDER_GID from `stat -c %g /dev/dri/renderD128`.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "${RENDER_GID:-107}"

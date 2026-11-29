@@ -7,19 +7,19 @@ import html
 import logging
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
-from . import __version__, channels as channels_mod, db
+from . import __version__, channels as channels_mod, db, logbuffer
 from .channels import Channel, ConfigError
 from .config import Settings
 from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
 from .scanner import scan
 from .schedule import Schedule
-from .stream import OutputProfile, StreamManager
+from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
 
 log = logging.getLogger(__name__)
 
@@ -76,8 +76,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         height=settings.output_height, fps=settings.output_fps, preset=settings.x264_preset,
         crf=settings.x264_crf, maxrate_kbps=settings.max_bitrate_kbps,
         audio_kbps=settings.audio_bitrate_kbps, audio_languages=audio_langs, threads=settings.encoder_threads,
+        subtitle_languages=channels_mod._languages(settings.subtitle_languages, "HOMETV_SUBTITLE_LANGUAGES"),
+        osd_seconds=settings.osd_seconds, hwaccel="none", hw_device=settings.hw_device,
     )
     streams = StreamManager(profile, settings.ffmpeg)
+    logs = logbuffer.install()
     state = {"last_scan": None, "scanning": 0}
 
     try:
@@ -112,6 +115,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        hw = await asyncio.to_thread(detect_hwaccel, settings.ffmpeg, settings.hwaccel, settings.hw_device)
+        streams.profile = replace(streams.profile, hwaccel=hw)
         task = asyncio.create_task(scan_loop())
         yield
         task.cancel()
@@ -234,16 +239,103 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return StreamingResponse(body(), media_type="video/mp2t", headers={"Cache-Control": "no-store"})
 
-    # --- web page -----------------------------------------------------------
+    # --- status, logs, channel editor --------------------------------------
+
+    def status() -> dict:
+        return {
+            "version": __version__,
+            "encoder": "libx264 (CPU)" if streams.profile.hwaccel == "none"
+            else f"h264_{streams.profile.hwaccel.split('-')[0]} (GPU{', low power' if streams.profile.hwaccel.endswith('-lp') else ''})",
+            "hdr_tonemapping": has_filter(settings.ffmpeg, "zscale") and has_filter(settings.ffmpeg, "tonemap"),
+            "language": t.lang,
+            "active_channels": [
+                {"number": n, "viewers": len(cs.viewers), "playing": cs.current.item.relpath if cs.current else None,
+                 "last_error": cs.last_error}
+                for n, cs in sorted(streams.streams.items()) if cs.running
+            ],
+        }
+
+    @app.get("/api/status")
+    def api_status() -> dict:
+        return status()
+
+    @app.get("/api/logs")
+    def api_logs(level: str = "INFO", limit: int = Query(200, ge=1, le=1000)) -> list[dict]:
+        return logs.tail(limit, level)
+
+    def preview(text: str) -> dict:
+        try:
+            specs = channels_mod.parse_config(text, lambda n: t("channel.default_name", number=n))
+        except ConfigError as exc:
+            return {"ok": False, "error": str(exc), "channels": []}
+        media = db.list_media(conn)
+        chans = channels_mod.build(specs, media)
+        built = {c.number for c in chans}
+        out = [{
+            "number": c.number, "name": c.name, "format": c.format, "videos": len(c.items),
+            "hours": round(sum(i.duration for i in c.items) / 3600, 1),
+            "sample": [i.display_title for i in c.items[:8]],
+        } for c in chans]
+        empty = [{"number": sp.number, "name": sp.name, "videos": 0, "hours": 0, "sample": []}
+                 for sp in specs if sp.number not in built]
+        return {"ok": True, "error": None, "channels": sorted(out + empty, key=lambda c: c["number"])}
+
+    @app.get("/api/channels/config")
+    def get_config() -> dict:
+        f = settings.channels_file
+        exists = f.is_file()
+        return {"exists": exists, "path": str(f),
+                "text": f.read_text(encoding="utf-8") if exists else channels_mod.EXAMPLE_CONFIG}
+
+    @app.post("/api/channels/preview")
+    def post_preview(text: str = Body(..., media_type="text/plain")) -> dict:
+        return preview(text)
+
+    @app.put("/api/channels/config")
+    def put_config(text: str = Body(..., media_type="text/plain")) -> dict:
+        result = preview(text)
+        if not result["ok"]:
+            raise HTTPException(422, result["error"])
+        f = settings.channels_file
+        tmp = f.with_suffix(".yaml.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(f)  # atomic, so a half-written file is never read
+        log.info("channel configuration saved (%d channels)", len(result["channels"]))
+        return result
+
+    # --- web pages ----------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
-    def index(request: Request) -> str:
-        return render_index(registry.lineup(), db.stats(conn), base_url(request), settings, t)
+    def index(request: Request, log_level: str = Query("INFO", alias="log")) -> str:
+        return render_index(registry.lineup(), db.stats(conn), base_url(request), settings, t,
+                            status(), logs.tail(60, log_level), log_level.upper())
+
+    @app.get("/channels/edit", response_class=HTMLResponse)
+    def editor() -> str:
+        return render_editor(t)
 
     return app
 
 
-def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: Translator) -> str:
+STYLE = """<style>
+:root{color-scheme:light dark;--fg:#1d1d1f;--muted:#6e6e73;--bg:#fafafa;--card:#fff;--line:#e5e5ea;--accent:#c2410c}
+@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--muted:#a1a1a6;--bg:#111;--card:#1c1c1e;--line:#2c2c2e;--accent:#fb923c}}
+body{font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+main{max-width:1000px;margin:0 auto;padding:32px 20px}h1{margin:0;font-size:28px}h2{font-size:18px;margin:32px 0 12px}
+.muted{color:var(--muted);font-size:13px}table{width:100%;border-collapse:collapse;background:var(--card);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:600}
+td.num img{width:48px;height:36px;display:block}a{color:var(--accent)}code{font-size:13px;background:var(--line);padding:1px 5px;border-radius:4px}
+.bar{height:4px;background:var(--line);border-radius:2px;margin:6px 0 2px;max-width:260px}.bar span{display:block;height:100%;background:var(--accent);border-radius:2px}
+.links a{margin-right:16px}.error{color:#dc2626;font-weight:600}button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+pre{white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;max-height:420px;overflow:auto}
+.lvl-WARNING{color:#d97706}.lvl-ERROR,.lvl-CRITICAL{color:#dc2626}.ok{color:#16a34a;font-weight:600}
+textarea{width:100%;min-height:420px;box-sizing:border-box;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:12px}
+.row{display:flex;gap:8px;align-items:center;margin:12px 0}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:8px 0}
+</style>"""
+
+
+def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: Translator,
+                 status: dict | None = None, log_lines: list[dict] | None = None, log_level: str = "INFO") -> str:
     e = html.escape
     now = time.time()
     rows = []
@@ -274,27 +366,74 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
     )
     error = f"<p class=error>{e(t('ui.config_error', error=lineup.error))}</p>" if lineup.error else ""
     summary = t("ui.library_summary", files=stats["files"], hours=stats["hours"], errors=stats["errors"])
+    status = status or {}
+    active = status.get("active_channels") or []
+    active_html = "".join(
+        f"<li>{c['number']}: {e(c['playing'] or '')} · {e(t('ui.viewers', count=c['viewers']))}"
+        + (f" <span class=error>{e(c['last_error'])}</span>" if c.get("last_error") else "") + "</li>"
+        for c in active
+    ) or f"<li class=muted>{e(t('ui.no_active'))}</li>"
+    status_html = (
+        f"<h2>{e(t('ui.status'))}</h2><p>{e(t('ui.encoder'))}: <b>{e(status.get('encoder', ''))}</b> · "
+        f"{e(t('ui.hdr'))}: {'✓' if status.get('hdr_tonemapping') else '✗'}</p><ul>{active_html}</ul>"
+        if status else ""
+    )
+    log_html = "\n".join(
+        f"<span class='lvl-{e(r['level'])}'>{e(logbuffer.format_time(r['time']))} {e(r['level']):<7} {e(r['message'])}</span>"
+        for r in reversed(log_lines or [])
+    ) or e(t("ui.logs_empty"))
     return f"""<!doctype html>
 <html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="30"><title>{e(t('ui.title'))}</title>
-<style>
-:root{{color-scheme:light dark;--fg:#1d1d1f;--muted:#6e6e73;--bg:#fafafa;--card:#fff;--line:#e5e5ea;--accent:#c2410c}}
-@media (prefers-color-scheme:dark){{:root{{--fg:#f5f5f7;--muted:#a1a1a6;--bg:#111;--card:#1c1c1e;--line:#2c2c2e;--accent:#fb923c}}}}
-body{{font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;background:var(--bg);color:var(--fg)}}
-main{{max-width:1000px;margin:0 auto;padding:32px 20px}}h1{{margin:0;font-size:28px}}h2{{font-size:18px;margin:32px 0 12px}}
-.muted{{color:var(--muted);font-size:13px}}table{{width:100%;border-collapse:collapse;background:var(--card);border-radius:12px;overflow:hidden}}
-th,td{{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}}th{{font-size:12px;color:var(--muted);font-weight:600}}
-td.num img{{width:48px;height:36px;display:block}}a{{color:var(--accent)}}code{{font-size:13px;background:var(--line);padding:1px 5px;border-radius:4px}}
-.bar{{height:4px;background:var(--line);border-radius:2px;margin:6px 0 2px;max-width:260px}}.bar span{{display:block;height:100%;background:var(--accent);border-radius:2px}}
-.links a{{margin-right:16px}}.error{{color:#dc2626;font-weight:600}}button{{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}}
-</style></head><body><main>
+{STYLE}</head><body><main>
 <h1>📺 {e(t('ui.title'))}</h1><div class=muted>{e(t('ui.subtitle'))}</div>
 <h2>{e(t('ui.setup'))}</h2>
 <p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code></p>
 <p class=links><a href="/epg.xml">{e(t('ui.guide'))}</a> <code>{e(base)}/epg.xml</code></p>
 <h2>{e(t('ui.channels'))}</h2>{error}{table}<p class=muted>{source}</p>
+<p><a href="/channels/edit">{e(t('ui.edit_channels'))}</a></p>
 <h2>{e(t('ui.library'))}</h2><p>{e(summary)}</p>
 <form method=post action="/api/library/scan" onsubmit="fetch(this.action,{{method:'POST'}}).then(()=>location.reload());return false">
 <button>{e(t('ui.scan'))}</button></form>
+{status_html}
+<h2>{e(t('ui.logs'))}</h2>
+<p class=links><a href="/?log=INFO">{e(t('ui.logs_all'))}</a> <a href="/?log=WARNING">{e(t('ui.logs_problems'))}</a></p>
+<pre>{log_html}</pre>
 <p class=muted>HomeTV {__version__}</p>
+</main></body></html>"""
+
+
+def render_editor(t: Translator) -> str:
+    e = html.escape
+    labels = {k: t(f"ui.editor.{k}") for k in ("title", "help", "preview", "save", "saved", "back", "videos", "hours", "empty")}
+    import json as _json
+    return f"""<!doctype html>
+<html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{e(labels['title'])} · HomeTV</title>{STYLE}</head><body><main>
+<p><a href="/">← {e(labels['back'])}</a></p>
+<h1>{e(labels['title'])}</h1><p class=muted>{e(labels['help'])}</p>
+<textarea id=cfg spellcheck=false></textarea>
+<div class=row><button id=preview>{e(labels['preview'])}</button><button id=save>{e(labels['save'])}</button><span id=msg></span></div>
+<div id=out></div>
+<script>
+const L = {_json.dumps(labels)};
+const cfg = document.getElementById('cfg'), out = document.getElementById('out'), msg = document.getElementById('msg');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
+fetch('/api/channels/config').then(r => r.json()).then(d => {{ cfg.value = d.text; }});
+function show(d) {{
+  if (!d.ok) {{ msg.innerHTML = '<span class=error>' + esc(d.error || d.detail) + '</span>'; out.innerHTML = ''; return; }}
+  out.innerHTML = d.channels.map(c => '<div class=card><b>' + c.number + ' · ' + esc(c.name) + '</b> <span class=muted>' +
+    (c.videos ? c.videos + ' ' + L.videos + ', ' + c.hours + ' ' + L.hours + ' · ' + esc(c.format) : L.empty) +
+    '</span><div class=muted>' + c.sample.map(esc).join(' · ') + '</div></div>').join('');
+}}
+async function send(method, url) {{
+  msg.textContent = '…';
+  const r = await fetch(url, {{method, headers: {{'Content-Type': 'text/plain'}}, body: cfg.value}});
+  const d = await r.json();
+  if (r.status === 422) {{ show({{ok: false, error: d.detail}}); return; }}
+  show(d); msg.innerHTML = method === 'PUT' ? '<span class=ok>' + esc(L.saved) + '</span>' : '';
+}}
+document.getElementById('preview').onclick = () => send('POST', '/api/channels/preview');
+document.getElementById('save').onclick = () => send('PUT', '/api/channels/config');
+</script>
 </main></body></html>"""
