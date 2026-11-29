@@ -32,6 +32,7 @@ def _xmltv_time(ts: float) -> str:
 
 
 def xmltv(schedules: list[Schedule], start: float, end: float, t: Translator, base_url: str) -> bytes:
+    base = base_url.rstrip("/")
     tv = ET.Element("tv", {"generator-info-name": "HomeTV"})
     for s in schedules:
         ch = ET.SubElement(tv, "channel", {"id": s.channel.id})
@@ -47,17 +48,29 @@ def xmltv(schedules: list[Schedule], start: float, end: float, t: Translator, ba
             ET.SubElement(p, "title", {"lang": t.lang}).text = it.series or it.title
             if it.series and it.title and it.title != it.series:
                 ET.SubElement(p, "sub-title", {"lang": t.lang}).text = it.title
+            desc = []
             if it.season is not None and it.episode is not None:
-                ET.SubElement(p, "desc", {"lang": t.lang}).text = t("epg.episode", season=it.season, episode=it.episode)
+                desc.append(t("epg.episode", season=it.season, episode=it.episode))
+            if it.plot:
+                desc.append(it.plot)
+            if desc:
+                ET.SubElement(p, "desc", {"lang": t.lang}).text = "\n\n".join(desc)
+            if it.season is not None and it.episode is not None:
                 ET.SubElement(p, "episode-num", {"system": "xmltv_ns"}).text = f"{it.season - 1}.{it.episode - 1}."
                 ET.SubElement(p, "episode-num", {"system": "onscreen"}).text = it.episode_label
             if it.year:
                 ET.SubElement(p, "date").text = str(it.year)
-            if it.category:
-                ET.SubElement(p, "category", {"lang": t.lang}).text = it.category
+            for genre in it.genres or ((it.category,) if it.category else ()):
+                ET.SubElement(p, "category", {"lang": t.lang}).text = genre
+            if it.poster:
+                src = it.poster if it.poster.startswith(("http://", "https://")) else f"{base}/poster/{it.media_id}"
+                ET.SubElement(p, "icon", {"src": src})
             ET.SubElement(p, "length", {"units": "minutes"}).text = str(round(it.duration / 60))
             video = ET.SubElement(p, "video")
             ET.SubElement(video, "aspect").text = s.channel.format
+            if it.rating is not None:
+                star = ET.SubElement(p, "star-rating")
+                ET.SubElement(star, "value").text = f"{it.rating:g}/10"
     ET.indent(tv)
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(tv, encoding="utf-8")
 

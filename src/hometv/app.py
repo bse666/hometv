@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
 from . import __version__, channels as channels_mod, db
 from .channels import Channel, ConfigError
@@ -134,7 +134,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         it = slot.item
         return {
             "title": it.display_title, "series": it.series, "season": it.season, "episode": it.episode,
-            "relpath": it.relpath, "start": slot.start, "end": slot.end,
+            "relpath": it.relpath, "start": slot.start, "end": slot.end, "plot": it.plot,
+            "genres": list(it.genres), "poster": it.poster and (it.poster if it.poster.startswith("http") else f"/poster/{it.media_id}"),
             "position": round(slot.offset(now), 1), "duration": it.duration,
         }
 
@@ -205,6 +206,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ch, _ = channel_or_404(number)
         return Response(logo_svg(ch.number, ch.name), media_type="image/svg+xml",
                         headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/poster/{media_id:int}")
+    def poster(media_id: int) -> Response:
+        m = db.get_media(conn, media_id)
+        path = m and m.get("poster")
+        if not path or path.startswith(("http://", "https://")):
+            raise HTTPException(404, "no local poster")
+        return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
 
     @app.get("/stream/{number:int}.ts")
     @app.get("/stream/{number:int}")
