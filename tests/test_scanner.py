@@ -67,3 +67,18 @@ def test_settings_from_env(tmp_path):
     s = Settings.from_env({"HOMETV_MEDIA_DIRS": f"/a{os.pathsep}/b", "HOMETV_PORT": "9000"})
     assert [str(p) for p in s.media_dirs] == ["/a", "/b"] and s.port == 9000
     assert Settings.from_env({}).media_dirs[0].as_posix() == "/media"
+
+
+def test_migration_from_first_schema(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.sqlite3"
+    old = sqlite3.connect(path)
+    old.executescript(db.SCHEMA.replace("    interlaced      INTEGER NOT NULL DEFAULT 0,\n", "").replace("    audio_streams   TEXT,\n", ""))
+    old.execute("INSERT INTO media (path, root, relpath, size, mtime, title) VALUES ('/m/a', '/m', 'a', 1, 5, 'a')")
+    old.commit()
+    old.close()
+    conn = db.connect(path)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(media)")}
+    assert {"interlaced", "audio_streams"} <= cols
+    assert db.known_files(conn)["/m/a"] == (1, -1)  # forces a re-probe

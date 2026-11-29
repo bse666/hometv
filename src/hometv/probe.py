@@ -48,6 +48,9 @@ class VideoInfo:
     color_range: str | None
     color_standard: str  # "bt601", "bt709" or "bt2020"
     hdr: bool
+    interlaced: bool = False
+    # Audio tracks in file order: [{"index": <ffmpeg stream index>, "language": "ger", "channels": 2}]
+    audio_streams: list = None  # type: ignore[assignment]
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -131,6 +134,17 @@ def parse_ffprobe(data: dict) -> VideoInfo:
         color_range=_clean(v.get("color_range")),
         color_standard=color_standard(primaries, matrix, transfer, height),
         hdr=transfer in HDR_TRANSFERS,
+        interlaced=v.get("field_order") in {"tt", "bb", "tb", "bt"},
+        audio_streams=[
+            {
+                "index": int(a["index"]),
+                "language": ((a.get("tags") or {}).get("language") or "").lower() or None,
+                "channels": a.get("channels"),
+                "default": bool((a.get("disposition") or {}).get("default")),
+            }
+            for a in data.get("streams", [])
+            if a.get("codec_type") == "audio" and "index" in a
+        ],
     )
 
 

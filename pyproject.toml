@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hometv"
-version = "0.1.0"
+version = "0.2.0"
 description = "Themed, always-running TV channels from local video files, served as IPTV."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
@@ -24,3 +25,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+hometv = ["locales/*.json"]

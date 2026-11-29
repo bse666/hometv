@@ -5,13 +5,16 @@
 services:
   hometv:
     image: ghcr.io/bse666/hometv:latest
+    pull_policy: always
     restart: unless-stopped
     user: "568:568"
     ports:
       - "8410:8410"
     environment:
       TZ: Europe/Berlin
+      HOMETV_LANGUAGE: en          # or: de
       HOMETV_SCAN_INTERVAL_MINUTES: "60"
+      HOMETV_X264_PRESET: veryfast # ultrafast on a weak CPU
     volumes:
       - /mnt/tank/media:/media:ro
       - /mnt/tank/apps/hometv:/data
