@@ -23,6 +23,7 @@ from functools import lru_cache
 from typing import Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .breaks import expand, merge_programs
 from .channels import Channel, Item
 
 # Every channel's loop starts here unless configured otherwise.
@@ -130,7 +131,8 @@ def _fix_head(items: list[Item], history: dict[int, float], gap: float) -> list[
 class Playlist:
     """One looping playlist on a virtual clock (seconds of air time)."""
 
-    def __init__(self, items: list[Item], order: str, seed: str, no_repeat_hours: float = 0.0, max_in_a_row: int = 0):
+    def __init__(self, items: list[Item], order: str, seed: str, no_repeat_hours: float = 0.0, max_in_a_row: int = 0,
+                 breaks=None):
         if not items:
             raise ValueError("playlist has no items")
         self.items = items
@@ -138,7 +140,8 @@ class Playlist:
         self.seed = seed
         self.gap = max(0.0, no_repeat_hours) * 3600
         self.max_in_a_row = max(0, max_in_a_row)
-        self.cycle_length = sum(it.duration for it in items)
+        self.breaks = breaks
+        self.cycle_length = sum(it.duration for it in expand(items, breaks, seed, 0))
         self._cycle = lru_cache(maxsize=8)(self._build_cycle)
         self._base = lru_cache(maxsize=8)(self._build_base)
 
@@ -166,6 +169,7 @@ class Playlist:
                 if t > self.gap:
                     break
             items = _fix_head(items, history, self.gap)
+        items = expand(items, self.breaks, self.seed, cycle)
         starts = list(itertools.accumulate((it.duration for it in items), initial=0.0))[:-1]
         return items, starts
 
@@ -181,12 +185,13 @@ class Playlist:
 
     def iter_from(self, v: float) -> Iterator[tuple[Item, float]]:
         cycle, i = self.locate(v)
-        count = len(self.items)
+        count = len(self._cycle(cycle)[0])
         while True:
             yield self.entry(cycle, i)
             i += 1
             if i == count:
                 cycle, i = cycle + 1, 0
+                count = len(self._cycle(cycle)[0])  # breaks can differ per loop
 
 
 class Schedule:
@@ -198,7 +203,8 @@ class Schedule:
         self.channel = channel
         self.epoch = epoch
         self.playlist = Playlist(channel.sequence or channel.items, channel.order, channel.seed,
-                                 getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0))
+                                 getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0),
+                                 getattr(channel, "breaks", None))
         self.cycle_length = self.playlist.cycle_length
 
     def at(self, now: float) -> Slot:
@@ -219,6 +225,16 @@ class Schedule:
             out.append(slot)
         return out
 
+    def programs(self, start: float, end: float, limit: int = 2000) -> list[Slot]:
+        """Like :meth:`between`, but breaks are folded into the programs (for guides)."""
+        # Look back so the program whose break is running now is found (breaks are < 1.5 h).
+        merged = merge_programs(self.between(start - 5400, end, limit * 4 + 20000))
+        return [s for s in merged if s.end > start and s.start < end][:limit]
+
+    def program_at(self, now: float) -> Slot:
+        progs = self.programs(now, now + 1, limit=1)
+        return progs[0] if progs else self.at(now)
+
 
 class BlockSchedule(Schedule):
     """A channel with daily time blocks.
@@ -236,7 +252,8 @@ class BlockSchedule(Schedule):
         # Segment 0 is the regular content; 1.. are the blocks.
         self.playlists = [self.playlist] + [
             Playlist(b.sequence or b.items, b.order, f"{channel.seed}:block{n}",
-                     getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0))
+                     getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0),
+                     getattr(channel, "breaks", None))
             for n, b in enumerate(channel.blocks)
         ]
         # Daily windows as (start_min, end_min, segment), covering 0..1440.

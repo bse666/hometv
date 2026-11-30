@@ -195,7 +195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             out.append({
                 "number": ch.number, "name": ch.name, "format": ch.format, "order": ch.order,
                 "group": ch.group, "videos": len(ch.items), "loop_hours": round(sched.cycle_length / 3600, 1),
-                "now": slot_json(sched.at(now), now),
+                "now": slot_json(sched.program_at(now), now),
                 "viewers": len(cs.viewers) if cs else 0,
                 "resume": ch.resume,
                 "blocks": [{"name": b.name, "time": b.label, "videos": len(b.items), "order": b.order} for b in ch.blocks],
@@ -207,7 +207,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def channel_schedule(number: int, hours: float = Query(6, gt=0, le=168)) -> list[dict]:
         _, sched = channel_or_404(number)
         now = time.time()
-        return [slot_json(s, now) for s in sched.between(now, now + hours * 3600)]
+        return [slot_json(s, now) for s in sched.programs(now, now + hours * 3600)]
 
     # --- IPTV ---------------------------------------------------------------
 
@@ -414,8 +414,8 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
     rows = []
     for ch in lineup.channels:
         sched = lineup.schedules[ch.number]
-        cur = sched.at(now)
-        nxt = sched.at(cur.end + 0.001)
+        cur = sched.program_at(now)
+        nxt = sched.program_at(cur.end + 0.001)
         pct = 100 * (now - cur.start) / max(cur.end - cur.start, 1)
         left = round((cur.end - now) / 60)
         block_note = ""

@@ -40,7 +40,7 @@ def xmltv(schedules: list[Schedule], start: float, end: float, t: Translator, ba
         ET.SubElement(ch, "display-name").text = str(s.channel.number)
         ET.SubElement(ch, "icon", {"src": f"{base_url.rstrip('/')}/logo/{s.channel.number}.svg"})
     for s in schedules:
-        for slot in s.between(start, end):
+        for slot in s.programs(start, end):
             it = slot.item
             p = ET.SubElement(tv, "programme", {
                 "start": _xmltv_time(slot.start), "stop": _xmltv_time(slot.end), "channel": s.channel.id,

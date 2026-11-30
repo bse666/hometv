@@ -495,7 +495,8 @@ class ChannelStream:
                     cmd = ffmpeg_command(
                         slot.item, channel=self.channel, offset=offset, length=length, ts_offset=ts_offset,
                         profile=self.profile, ffmpeg=self.ffmpeg, burst=3.0 if first else 0.0,
-                        tonemap=self.tonemap, workdir=workdir, show_osd=True, decision=decision,
+                        tonemap=self.tonemap, workdir=workdir, decision=decision,
+                        show_osd=getattr(slot.item, "kind", "program") == "program",
                     )
                     started = time.monotonic()
                     stopped, rc, err = await self._play(cmd)

@@ -200,6 +200,33 @@ include:
 
 Per channel you can also set `audio_language`, `subtitles`, `osd` (see below) and `transcode` (see [Transcoding or passthrough](#transcoding-or-passthrough)). Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
 
+### Breaks: idents, commercials and fillers
+
+Short clips can run around the programs, like on real TV. Put them in their own folders (e.g. `Idents`, `Ads`, `Fillers`) and pick them with rules:
+
+```yaml
+breaks:                          # default for every channel
+  ident: [{category: Idents}]    # one random ident before each program
+  commercials: [{category: Ads}] # random clips after each program ...
+  commercials_count: 2           # ... this many
+  fill_to_minutes: 30            # 0 (off), 15, 30 or 60: programs start on the grid
+  fillers: [{category: Fillers}] # pads the gap up to the next start; empty = commercials
+
+channels:
+  - number: 7
+    name: Movies
+    include: [{category: Movies}]
+    breaks: off                  # no breaks here
+  - number: 8
+    name: Retro
+    include: [{tag: 80s}]
+    breaks:                      # own settings instead of the defaults
+      commercials: [{path: "Ads/80s/*"}]
+      commercials_count: 3
+```
+
+With `fill_to_minutes`, every program plus its breaks fills whole 15/30/60-minute slots: programs start at :00 and :30 and the last filler is cut where needed. Break clips never show up as programs on a channel that uses them, and the guide shows each break as part of the program around it. The channel overlay only appears for programs, not for clips.
+
 ### Repeats and weighting
 
 ```yaml
