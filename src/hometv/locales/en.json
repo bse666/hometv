@@ -213,5 +213,16 @@
   "ui.address.source_env": "set by HOMETV_BASE_URL",
   "ui.address.source_saved": "saved here; empty = automatic",
   "ui.address.source_proxy": "automatic (from the reverse proxy)",
-  "ui.address.source_request": "automatic (the address you opened this page with)"
+  "ui.address.source_request": "automatic (the address you opened this page with)",
+  "ui.editor.sec_basics": "Basics",
+  "ui.editor.sec_content": "Content",
+  "ui.editor.sec_rotation": "Repeats & weighting",
+  "ui.editor.side_global": "All channels",
+  "ui.editor.side_channels": "Channels",
+  "ui.editor.no_name": "(no name)",
+  "ui.editor.no_channels": "No channels yet. Add one or start from a template.",
+  "ui.editor.sum_groups": "Groups",
+  "ui.editor.sum_excludes": "Exclusions",
+  "ui.editor.sum_global": "like all channels",
+  "ui.editor.remove_channel": "Remove channel"
 }

@@ -214,5 +214,16 @@
   "ui.address.source_env": "festgelegt über HOMETV_BASE_URL",
   "ui.address.source_saved": "hier gespeichert; leer = automatisch",
   "ui.address.source_proxy": "automatisch (vom Reverse Proxy)",
-  "ui.address.source_request": "automatisch (die Adresse, mit der du diese Seite geöffnet hast)"
+  "ui.address.source_request": "automatisch (die Adresse, mit der du diese Seite geöffnet hast)",
+  "ui.editor.sec_basics": "Grundeinstellungen",
+  "ui.editor.sec_content": "Inhalt",
+  "ui.editor.sec_rotation": "Wiederholungen & Gewichtung",
+  "ui.editor.side_global": "Alle Kanäle",
+  "ui.editor.side_channels": "Kanäle",
+  "ui.editor.no_name": "(ohne Namen)",
+  "ui.editor.no_channels": "Noch keine Kanäle. Füge einen hinzu oder starte mit einer Vorlage.",
+  "ui.editor.sum_groups": "Gruppen",
+  "ui.editor.sum_excludes": "Ausschlüsse",
+  "ui.editor.sum_global": "wie alle Kanäle",
+  "ui.editor.remove_channel": "Kanal entfernen"
 }
