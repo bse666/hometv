@@ -17,6 +17,7 @@ from . import __version__, channels as channels_mod, db, logbuffer, transcode
 from .channels import Channel, ConfigError
 from .config import Settings
 from .editor import render_editor
+from .guide import guide_data, render_guide, window_start
 from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
 from .scanner import scan
@@ -352,6 +353,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render_index(registry.lineup(), db.stats(conn), base_url(request), settings, t,
                             status(), logs.tail(60, log_level), log_level.upper())
 
+    @app.get("/guide", response_class=HTMLResponse)
+    def guide_page(offset: float = Query(0, ge=-48, le=168), hours: float = Query(6, ge=1, le=24)) -> str:
+        return render_guide(list(registry.lineup().schedules.values()), t, STYLE, time.time(), offset, hours)
+
+    @app.get("/api/guide")
+    def guide_json(offset: float = Query(0, ge=-48, le=168), hours: float = Query(6, ge=1, le=24)) -> dict:
+        from .schedule import local_zone
+        now, tz = time.time(), local_zone()
+        start = window_start(now, offset, tz)
+        return {"start": start, "end": start + hours * 3600, "now": now,
+                "channels": guide_data(sorted(registry.lineup().schedules.values(), key=lambda s: s.channel.number),
+                                       start, start + hours * 3600, now, tz)}
+
     @app.get("/channels/edit", response_class=HTMLResponse)
     def editor() -> str:
         return render_editor(t, STYLE)
@@ -442,6 +456,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 <h2>{e(t('ui.setup'))}</h2>
 <p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code></p>
 <p class=links><a href="/epg.xml">{e(t('ui.guide'))}</a> <code>{e(base)}/epg.xml</code></p>
+<p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a></p>
 <h2>{e(t('ui.channels'))}</h2>{error}{table}<p class=muted>{source}</p>
 <p><a href="/channels/edit">{e(t('ui.edit_channels'))}</a></p>
 <h2>{e(t('ui.library'))}</h2><p>{e(summary)}</p>
