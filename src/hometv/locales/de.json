@@ -207,6 +207,8 @@
   "ui.requests.running": "läuft",
   "ui.requests.error": "Nicht möglich",
   "ui.requests.no_hits": "Nichts gefunden. Versuch es mit weniger oder anderen Wörtern.",
+  "ui.requests.next_free": "Nächster freier Zeitpunkt:",
+  "ui.requests.take_suggestion": "Stattdessen um {time} einplanen",
   "template.channel.request_tv": "Wunschkanal",
   "ui.editor.requests": "Wunschkanal (bestellbar)",
   "ui.address.label": "Adresse für Player",

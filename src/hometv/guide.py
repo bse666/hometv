@@ -130,7 +130,8 @@ document.querySelectorAll('.prog').forEach(b => b.onclick = () => {{
 
 
 REQUEST_KEYS = ["title", "help", "none", "channel", "search", "search_hint", "pick", "when", "now", "at", "order",
-                "ordered", "upcoming", "empty", "delete", "minutes", "running", "error", "no_hits"]
+                "ordered", "upcoming", "empty", "delete", "minutes", "running", "error", "no_hits",
+                "next_free", "take_suggestion"]
 
 
 def render_requests(t: Translator, style: str) -> str:
@@ -193,14 +194,26 @@ async function search() {{
   document.querySelectorAll('#results button').forEach(b => b.onclick = () => {{ picked = Number(b.dataset.id);
     document.querySelectorAll('#results button').forEach(x => x.classList.toggle('sel', x === b)); }});
 }}
-async function order() {{
+// Clock time for a suggestion; the weekday only when it is not today.
+const clock = ts => {{ const d = new Date(ts * 1000);
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], {{hour: '2-digit', minute: '2-digit'}}) : fmt(ts); }};
+async function order(ev, at) {{
   if (!picked) {{ $('msg').innerHTML = `<span class=error>${{esc(L.pick)}}</span>`; return; }}
   const when = document.querySelector('input[name=when]:checked').value;
-  const start = when === 'now' ? Date.now() / 1000 : new Date($('at').value).getTime() / 1000;
+  const start = at ?? (when === 'now' ? Date.now() / 1000 : new Date($('at').value).getTime() / 1000);
+  const ch = Number($('ch').value), media = picked;
   const r = await fetch('/api/requests', {{method: 'POST', headers: {{'Content-Type': 'application/json'}},
-    body: JSON.stringify({{channel: Number($('ch').value), media_id: picked, start}})}});
+    body: JSON.stringify({{channel: ch, media_id: media, start}})}});
   const d = await r.json();
-  $('msg').innerHTML = r.ok ? `<span class=ok>${{esc(L.ordered)}} ${{fmt(d.start)}}</span>` : `<span class=error>${{esc(L.error)}}: ${{esc(d.detail)}}</span>`;
+  if (r.ok) $('msg').innerHTML = `<span class=ok>${{esc(L.ordered)}} ${{fmt(d.start)}}</span>`;
+  else if (d.suggested_start) {{
+    // Slot taken: offer the next free time with one click.
+    const s = d.suggested_start;
+    $('msg').innerHTML = `<span class=error>${{esc(L.error)}}: ${{esc(d.detail)}}</span><br>${{esc(L.next_free)}} <b>${{esc(clock(s))}}</b>
+      <button id=take>${{esc(L.take_suggestion.replace('{{time}}', clock(s)))}}</button>`;
+    $('take').onclick = () => {{ $('ch').value = ch; picked = media; order(null, s); }};
+  }}
+  else $('msg').innerHTML = `<span class=error>${{esc(L.error)}}: ${{esc(d.detail)}}</span>`;
   load();
 }}
 load();

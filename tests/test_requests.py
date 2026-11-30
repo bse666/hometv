@@ -8,7 +8,7 @@ from hometv import db
 from hometv.app import create_app
 from hometv.channels import Channel, Item
 from hometv.config import Settings
-from hometv.requests import RequestError, RequestSchedule, RequestStore
+from hometv.requests import Request, RequestConflict, RequestError, RequestSchedule, RequestStore, next_free
 from hometv.schedule import Schedule
 
 from .conftest import make_video, needs_ffmpeg
@@ -45,6 +45,33 @@ def test_request_overlays_regular_program(tmp_path):
     assert [q.start for q in RequestStore(conn).for_channel(5)] == [now + 2000]
 
 
+def test_conflict_suggests_next_free_start(tmp_path):
+    conn = db.connect(tmp_path / "db.sqlite")
+    long, short = add_media(conn, 1, 90), add_media(conn, 2, 20)
+    store = RequestStore(conn)
+    now = 600_000.0  # a full minute
+    first = store.add(5, long, now, now=now)  # "right now", runs until now + 90 min
+    with pytest.raises(RequestConflict) as exc:
+        store.add(5, short, now + 5, now=now)
+    assert exc.value.suggested == first.end
+    # A second order right after the first, then a 10-minute gap: 20 minutes don't fit there.
+    store.add(5, long, first.end + 30 * 60, now=now)
+    with pytest.raises(RequestConflict) as exc:
+        store.add(5, long, now + 60, now=now)
+    assert exc.value.suggested == first.end + 30 * 60 + 90 * 60
+    # Taking the suggestion works; other channels are not affected.
+    assert store.add(5, short, first.end, now=now).start == first.end
+    assert store.add(6, short, now + 5, now=now).start == now + 5
+
+
+def test_next_free_rounds_up_to_full_minutes():
+    item = Item(media_id=1, path="/a", relpath="a", title="a", duration=100.5)
+    orders = [Request(1, 5, item, 600.0)]
+    assert next_free(orders, 650.0, 60) == 720.0  # ends 700.5 -> next full minute
+    assert next_free(orders, 0.0, 60) == 0.0  # fits before
+    assert next_free(orders, 560.0, 60) == 720.0
+
+
 @needs_ffmpeg
 def test_request_api_and_page(tmp_path):
     make_video(tmp_path / "media/Movies/Big Film.mp4", "64x48", seconds=120)
@@ -63,15 +90,20 @@ def test_request_api_and_page(tmp_path):
         start = time.time() + 600
         r = client.post("/api/requests", json={"channel": 9, "media_id": found[0]["id"], "start": start})
         assert r.status_code == 200 and r.json()["title"] == "Big Film"
-        assert client.post("/api/requests", json={"channel": 9, "media_id": found[0]["id"], "start": start + 30}).status_code == 409
+        clash = client.post("/api/requests", json={"channel": 9, "media_id": found[0]["id"], "start": start + 30})
+        assert clash.status_code == 409 and "overlaps" in clash.json()["detail"]
+        assert clash.json()["suggested_start"] >= r.json()["end"]
+        assert client.post("/api/requests", json={"channel": 9, "media_id": found[0]["id"],
+                                                  "start": clash.json()["suggested_start"]}).status_code == 200
         assert client.post("/api/requests", json={"channel": 1, "media_id": found[0]["id"]}).status_code == 422
         sched = client.get("/api/channels/9/schedule", params={"hours": 1}).json()
         assert any(s["title"] == "Big Film" and abs(s["start"] - start) < 1 for s in sched)
         assert "Big Film" in client.get("/guide").text
         page = client.get("/requests")
         assert page.status_code == 200 and "/api/requests" in page.text
-        rid = r.json()["id"]
-        assert client.delete(f"/api/requests/{rid}").status_code == 200
+        assert "take_suggestion" in page.text and "suggested_start" in page.text
+        for q in client.get("/api/requests").json()["requests"]:
+            assert client.delete(f"/api/requests/{q['id']}").status_code == 200
         assert client.get("/api/requests").json()["requests"] == []
 
 
