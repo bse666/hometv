@@ -235,10 +235,3 @@ def delete_request(conn: sqlite3.Connection, request_id: int) -> bool:
 def prune_requests(conn: sqlite3.Connection, before: float) -> None:
     with conn:
         conn.execute("DELETE FROM requests WHERE start < ?", (before - 6 * 3600,))
-
-
-def search_media(conn: sqlite3.Connection, query: str, limit: int = 30) -> list[dict]:
-    like = f"%{query.strip()}%"
-    return [row_to_dict(r) for r in conn.execute(
-        "SELECT * FROM media WHERE error IS NULL AND (title LIKE ? OR series LIKE ? OR relpath LIKE ?) "
-        "ORDER BY series, season, episode, title LIMIT ?", (like, like, like, limit))]

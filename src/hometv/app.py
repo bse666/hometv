@@ -22,6 +22,7 @@ from .guide import guide_data, render_guide, render_requests, window_start
 from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
 from .scanner import scan
+from .search import LibraryIndex
 from .requests import RequestError, RequestSchedule, RequestStore
 from .schedule import BlockSchedule, Schedule, make_schedule
 from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     t = Translator(settings.language)
     conn = db.connect(settings.db_path)
+    search_index = LibraryIndex()
     requests = RequestStore(conn)
     requests.prune()
     registry = Registry(conn, settings, t, requests)
@@ -395,9 +397,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/library/search")
     def library_search(q: str = Query(..., min_length=1, max_length=100)) -> list[dict]:
+        search_index.refresh(conn)
         return [{"id": m["id"], "title": channels_mod.Item.from_row(m).display_title, "relpath": m["relpath"],
                  "minutes": round((m.get("duration") or 0) / 60), "year": m.get("year")}
-                for m in db.search_media(conn, q)]
+                for m in search_index.search(q)]
 
     @app.get("/api/requests")
     def list_requests() -> dict:
