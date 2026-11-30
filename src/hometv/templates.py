@@ -65,6 +65,10 @@ TEMPLATES: dict[str, dict] = {
         "name": "Documentaries", "order": "shuffle", "no_repeat_hours": 48,
         "include": [{"genre": ["Documentary", "Dokumentation", "Doku*"]}, {"category": ["Documentaries", "Dokus"]}],
     },
+    "request_tv": {
+        "name": "Request TV", "order": "shuffle", "no_repeat_hours": 24, "requests": True,
+        "include": [{"category": MOVIE_DIRS + SERIES_DIRS}], "breaks": "ident_only",
+    },
     "kids_daytime": {
         "name": "Family", "order": "interleave",
         "include": [{"category": MOVIE_DIRS}],

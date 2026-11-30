@@ -93,6 +93,8 @@ EXAMPLE_CONFIG = """\
 #              weights: [{when: {series: "The Simpsons"}, weight: 3}]
 #   breaks   idents/commercials/fillers for this channel (replaces the
 #            top-level breaks section) or "off"
+#   requests true = request channel: videos can be ordered for a time on
+#            the "Requests" web page; its own content plays in between
 #   transcode  per-channel transcoding, same keys as the top-level
 #            transcode section below except profiles; its rules are
 #            checked before the global ones.
@@ -302,6 +304,7 @@ class Channel:
     no_repeat_hours: float = 0.0  # same video not again within this time (shuffle)
     max_in_a_row: int = 0  # at most this many episodes of one series back to back (shuffle); 0 = no limit
     breaks: Any = None  # breaks.BreakPlan or None
+    requests: bool = False  # viewers can order videos for a time (request channel)
 
     @property
     def id(self) -> str:
@@ -335,6 +338,7 @@ class ChannelSpec:
     no_repeat_hours: float = 0.0
     max_in_a_row: int = 0
     breaks: Any = None  # breaks.BreakSpec (OFF = off) or None = defaults
+    requests: bool = False
 
 
 def parse_time(value: Any, where: str) -> int:
@@ -548,6 +552,7 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
             max_in_a_row=int(_number(raw.get("max_in_a_row", defaults.get("max_in_a_row", 0)),
                                      f"{where} max_in_a_row", 0, 100)),
             breaks=parse_breaks(raw["breaks"], f"{where} breaks") if "breaks" in raw else default_breaks,
+            requests=bool(raw.get("requests", False)),
         ))
     return specs
 
@@ -689,7 +694,7 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
             audio_languages=spec.audio_languages, subtitle_languages=spec.subtitle_languages, osd=spec.osd,
             resume=spec.resume, blocks=blocks, transcode=spec.transcode, sequence=sequence,
             no_repeat_hours=spec.no_repeat_hours, max_in_a_row=spec.max_in_a_row,
-            breaks=make_plan(spec.breaks, playable),
+            breaks=make_plan(spec.breaks, playable), requests=spec.requests,
         ))
     return channels
 

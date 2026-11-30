@@ -32,7 +32,7 @@ LABEL_KEYS = [
     "breaks", "breaks_help", "channel_breaks", "br_mode", "br_default", "br_off", "br_own", "br_ident", "br_ident_help",
     "br_commercials", "br_commercials_help", "br_count", "br_fill", "br_fill_off", "br_fillers", "br_fillers_help",
     "from_template", "br_template", "br_template_pick",
-    "rotation", "rotation_help", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
+    "requests", "rotation", "rotation_help", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
 ]
 
 
@@ -282,6 +282,7 @@ function render() {
       ${sel('order', opt(['interleave', 'sequential', 'shuffle'], 'order_'))}
       ${sel('resume', opt(['continuous', 'program_start', 'random'], 'resume_'))}
       ${sel('osd', [['', L.default], ['true', L.yes], ['false', L.no]])}
+      ${sel('requests', [['', L.no], ['true', L.yes]])}
       ${inp('audio_language')}${inp('subtitles')}</div>
       <p class="muted small">${esc(L.languages_hint)}</p>
       <h3>${esc(L.include)}</h3><p class="muted small">${esc(L.include_help)}</p>${groupsHtml(`c${ci}.groups`, m.groups)}
@@ -331,7 +332,7 @@ function handle(ev, click) {
     const ch = model[d.c].raw;
     if (val === '') delete ch[d.k];
     else if (d.k === 'number' || d.k === 'no_repeat_hours' || d.k === 'max_in_a_row') ch[d.k] = Number(val);
-    else if (d.k === 'osd') ch[d.k] = val === 'true';
+    else if (d.k === 'osd' || d.k === 'requests') ch[d.k] = val === 'true';
     else if (d.k === 'audio_language' || d.k === 'subtitles') { const v = val.split(',').map(s => s.trim()).filter(Boolean); ch[d.k] = v.length === 1 ? v[0] : v; }
     else ch[d.k] = val;
     return;

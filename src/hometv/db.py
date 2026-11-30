@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS media (
 CREATE INDEX IF NOT EXISTS media_aspect ON media(aspect);
 CREATE INDEX IF NOT EXISTS media_category ON media(category);
 CREATE INDEX IF NOT EXISTS media_series ON media(series, season, episode);
+CREATE TABLE IF NOT EXISTS requests (
+    id       INTEGER PRIMARY KEY,
+    channel  INTEGER NOT NULL,
+    media_id INTEGER NOT NULL,
+    start    REAL NOT NULL,
+    created  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS requests_start ON requests(channel, start);
 """
 
 COLUMNS = [
@@ -206,3 +214,31 @@ def stats(conn: sqlite3.Connection) -> dict:
         "by_video_codec": group("video_codec"),
         "hdr": conn.execute("SELECT COUNT(*) FROM media WHERE hdr = 1 AND error IS NULL").fetchone()[0],
     }
+
+
+def list_requests(conn: sqlite3.Connection, since: float) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT id, channel, media_id, start FROM requests WHERE start >= ? ORDER BY start", (since - 6 * 3600,))]
+
+
+def add_request(conn: sqlite3.Connection, channel: int, media_id: int, start: float) -> int:
+    with conn:
+        cur = conn.execute("INSERT INTO requests (channel, media_id, start) VALUES (?, ?, ?)", (channel, media_id, start))
+    return int(cur.lastrowid)
+
+
+def delete_request(conn: sqlite3.Connection, request_id: int) -> bool:
+    with conn:
+        return conn.execute("DELETE FROM requests WHERE id = ?", (request_id,)).rowcount > 0
+
+
+def prune_requests(conn: sqlite3.Connection, before: float) -> None:
+    with conn:
+        conn.execute("DELETE FROM requests WHERE start < ?", (before - 6 * 3600,))
+
+
+def search_media(conn: sqlite3.Connection, query: str, limit: int = 30) -> list[dict]:
+    like = f"%{query.strip()}%"
+    return [row_to_dict(r) for r in conn.execute(
+        "SELECT * FROM media WHERE error IS NULL AND (title LIKE ? OR series LIKE ? OR relpath LIKE ?) "
+        "ORDER BY series, season, episode, title LIMIT ?", (like, like, like, limit))]

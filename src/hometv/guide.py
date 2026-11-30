@@ -127,3 +127,78 @@ document.querySelectorAll('.prog').forEach(b => b.onclick = () => {{
 }});
 </script>
 </main></body></html>"""
+
+
+REQUEST_KEYS = ["title", "help", "none", "channel", "search", "search_hint", "pick", "when", "now", "at", "order",
+                "ordered", "upcoming", "empty", "delete", "minutes", "running", "error"]
+
+
+def render_requests(t: Translator, style: str) -> str:
+    """The "order a program" page; it talks to /api/requests."""
+    e = html.escape
+    labels = json.dumps({k: t(f"ui.requests.{k}") for k in REQUEST_KEYS}, ensure_ascii=False).replace("</", "<\\/")
+    return f"""<!doctype html>
+<html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{e(t('ui.requests.title'))} · HomeTV</title>{style}
+<style>
+label{{font-size:12px;color:var(--muted);display:block;margin-top:10px}}
+input,select{{font:inherit;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}}
+#q{{width:100%}}#results button{{display:block;width:100%;text-align:left;margin:4px 0}}#results button.sel{{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}}
+</style></head><body><main>
+<p><a href="/">← {e(t('ui.editor.back'))}</a> · <a href="/guide">{e(t('ui.guide_page.title'))}</a></p>
+<h1>⭐ {e(t('ui.requests.title'))}</h1><p class=muted>{e(t('ui.requests.help'))}</p>
+<div id=form class=card></div>
+<h2>{e(t('ui.requests.upcoming'))}</h2><div id=list></div>
+<script>
+const L = {labels};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
+const fmt = ts => new Date(ts * 1000).toLocaleString([], {{weekday: 'short', hour: '2-digit', minute: '2-digit'}});
+let picked = null, channels = [];
+function nextHalfHour() {{
+  const d = new Date(); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() < 30 ? 30 : 60);
+  const p = n => String(n).padStart(2, '0');
+  return `${{d.getFullYear()}}-${{p(d.getMonth() + 1)}}-${{p(d.getDate())}}T${{p(d.getHours())}}:${{p(d.getMinutes())}}`;
+}}
+async function load() {{
+  const d = await (await fetch('/api/requests')).json();
+  channels = d.channels;
+  if (!channels.length) {{ $('form').innerHTML = `<p>${{esc(L.none)}}</p>`; }}
+  else if (!$('q')) {{
+    $('form').innerHTML = `<label>${{esc(L.channel)}}</label><select id=ch>${{channels.map(c => `<option value="${{c.number}}">${{c.number}} · ${{esc(c.name)}}</option>`).join('')}}</select>
+      <label>${{esc(L.search)}}</label><input id=q placeholder="${{esc(L.search_hint)}}" autocomplete=off><div id=results></div>
+      <label>${{esc(L.when)}}</label><div class=row><label style="margin:0"><input type=radio name=when value=now> ${{esc(L.now)}}</label>
+      <label style="margin:0"><input type=radio name=when value=at checked> ${{esc(L.at)}}</label><input type=datetime-local id=at value="${{nextHalfHour()}}"></div>
+      <div class=row><button id=order>${{esc(L.order)}}</button><span id=msg></span></div>`;
+    let timer;
+    $('q').oninput = () => {{ clearTimeout(timer); timer = setTimeout(search, 250); }};
+    $('order').onclick = order;
+  }}
+  const names = Object.fromEntries(channels.map(c => [c.number, c.name]));
+  const now = Date.now() / 1000;
+  $('list').innerHTML = d.requests.length ? `<table><tbody>${{d.requests.map(q => `<tr><td>${{fmt(q.start)}}</td><td>${{q.channel}} · ${{esc(names[q.channel] || '')}}</td>
+    <td>${{esc(q.title)}}${{q.start <= now && now < q.end ? ` <b>${{esc(L.running)}}</b>` : ''}}</td>
+    <td><button data-id=${{q.id}}>${{esc(L.delete)}}</button></td></tr>`).join('')}}</tbody></table>` : `<p class=muted>${{esc(L.empty)}}</p>`;
+  document.querySelectorAll('#list button').forEach(b => b.onclick = async () => {{ await fetch(`/api/requests/${{b.dataset.id}}`, {{method: 'DELETE'}}); load(); }});
+}}
+async function search() {{
+  const q = $('q').value.trim();
+  if (!q) {{ $('results').innerHTML = ''; return; }}
+  const r = await (await fetch('/api/library/search?q=' + encodeURIComponent(q))).json();
+  $('results').innerHTML = r.map(m => `<button data-id=${{m.id}} class="${{picked === m.id ? 'sel' : ''}}">${{esc(m.title)}} <span class=muted>${{m.minutes}} ${{esc(L.minutes)}} · ${{esc(m.relpath)}}</span></button>`).join('');
+  document.querySelectorAll('#results button').forEach(b => b.onclick = () => {{ picked = Number(b.dataset.id);
+    document.querySelectorAll('#results button').forEach(x => x.classList.toggle('sel', x === b)); }});
+}}
+async function order() {{
+  if (!picked) {{ $('msg').innerHTML = `<span class=error>${{esc(L.pick)}}</span>`; return; }}
+  const when = document.querySelector('input[name=when]:checked').value;
+  const start = when === 'now' ? Date.now() / 1000 : new Date($('at').value).getTime() / 1000;
+  const r = await fetch('/api/requests', {{method: 'POST', headers: {{'Content-Type': 'application/json'}},
+    body: JSON.stringify({{channel: Number($('ch').value), media_id: picked, start}})}});
+  const d = await r.json();
+  $('msg').innerHTML = r.ok ? `<span class=ok>${{esc(L.ordered)}} ${{fmt(d.start)}}</span>` : `<span class=error>${{esc(L.error)}}: ${{esc(d.detail)}}</span>`;
+  load();
+}}
+load();
+</script>
+</main></body></html>"""

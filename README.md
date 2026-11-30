@@ -248,6 +248,12 @@ channels:
 
 Built-in templates look for typical folder names in English and German (`Movies`/`Filme`, `Series`/`Serien`, `Ads`/`Werbung`, `Idents`/`Senderkennung`, `Fillers`/`Füller`) and for genres from `.nfo` files.
 
+### Requests ("Wunschsendung")
+
+A channel with `requests: true` (or the template `request_tv`) is a request channel. On the **Requests** page (`/requests`) you search the library, pick a video and order it for a time or right now. The ordered video takes over that slot, and the channel's regular program keeps running underneath and continues afterwards. Orders that overlap are refused, and orders are kept in the database across restarts. Someone already watching the channel switches to an order that starts "now" within a second. The guide and XMLTV show the ordered videos.
+
+API: `GET/POST /api/requests` (`{"channel": 9, "media_id": 123, "start": <unix time>}`), `DELETE /api/requests/{id}`, `GET /api/library/search?q=`.
+
 ### Repeats and weighting
 
 ```yaml
