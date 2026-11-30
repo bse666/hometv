@@ -30,6 +30,7 @@ FORMATS = {"auto", "16:9", "4:3"}
 RULE_FIELDS = {
     "category", "tag", "series", "title", "path", "genre", "aspect", "color_standard",
     "hdr", "interlaced", "year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
+    "video_codec", "container", "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps",
 }
 
 EXAMPLE_CONFIG = """\
@@ -55,6 +56,10 @@ EXAMPLE_CONFIG = """\
 #   color_standard  bt601, bt709 or bt2020
 #   hdr, interlaced true / false
 #   year_from, year_to, min_minutes, max_minutes
+#   video_codec     e.g. h264, hevc, mpeg2video, av1
+#   container       file type, e.g. mkv, mp4, avi
+#   min_height, max_height   picture height in pixels (2160 = 4K)
+#   min_bitrate_kbps, max_bitrate_kbps   overall bitrate of the file
 #
 # Channel options:
 #   number   channel number (unique)
@@ -80,6 +85,31 @@ EXAMPLE_CONFIG = """\
 #            plays. A block without include rules uses the channel's
 #            content (useful with its own order or exclude).
 #            Programs are cut when a block starts or ends, like on TV.
+#   transcode  per-channel transcoding, same keys as the top-level
+#            transcode section below except profiles; its rules are
+#            checked before the global ones.
+#
+# Transcoding (optional). Every video is either re-encoded to the channel
+# format ("transcode", optionally with a named profile) or its video track
+# is passed through unchanged ("copy"). "auto" passes through videos taller
+# than copy_above_height (default 1080, i.e. 4K) and transcodes the rest.
+# Rules use the same fields as channel rules; the first match wins.
+# Passthrough saves a lot of CPU but has drawbacks: no scaling, letterbox,
+# colour/HDR conversion, OSD or burnt-in subtitles; tuning in snaps to the
+# nearest keyframe (a few seconds off); some players stutter when the
+# resolution or codec changes between programs.
+
+transcode:
+  default: auto
+  copy_above_height: 1080
+  profiles:
+    light: {height: 576, preset: superfast, crf: 24, max_bitrate_kbps: 2500}
+  rules:
+    - when: {min_height: 1440}       # 4K and up: pass through, no re-encode
+      mode: copy
+    - when: {max_height: 576}        # SD material: keep it SD, cheaper
+      mode: transcode
+      profile: light
 
 defaults:
   format: auto
@@ -157,6 +187,23 @@ class Item:
     genres: tuple[str, ...] = ()
     poster: str | None = None
     rating: float | None = None
+    video_codec: str | None = None
+    bitrate_kbps: int | None = None
+    tags: tuple[str, ...] = ()
+
+    @property
+    def container(self) -> str:
+        return Path(self.relpath).suffix.lower().lstrip(".")
+
+    def rule_view(self) -> dict:
+        """The fields rules look at, in the shape of a library row."""
+        return {
+            "category": self.category, "tags": list(self.tags), "series": self.series, "title": self.title,
+            "relpath": self.relpath, "genres": list(self.genres), "aspect": self.aspect,
+            "color_standard": self.color_standard, "hdr": self.hdr, "interlaced": self.interlaced,
+            "year": self.year, "rating": self.rating, "duration": self.duration, "height": self.height,
+            "width": self.width, "video_codec": self.video_codec, "bitrate_kbps": self.bitrate_kbps,
+        }
 
     @classmethod
     def from_row(cls, m: dict) -> "Item":
@@ -171,6 +218,8 @@ class Item:
             audio_streams=tuple(tuple(sorted(a.items())) for a in (m.get("audio_streams") or [])),
             subtitle_streams=tuple(tuple(sorted(a.items())) for a in (m.get("subtitle_streams") or [])),
             plot=m.get("plot"), genres=tuple(m.get("genres") or ()), poster=m.get("poster"), rating=m.get("rating"),
+            video_codec=m.get("video_codec"), bitrate_kbps=m.get("bitrate_kbps"),
+            tags=tuple(m.get("tags") or ()) + tuple(m.get("nfo_tags") or ()),
         )
 
     @property
@@ -226,6 +275,8 @@ class Channel:
     osd: bool | None = None
     resume: str = "continuous"
     blocks: list[Block] = field(default_factory=list)
+    # Effective transcoding policy (channel rules first, then the global ones).
+    transcode: Any = None
 
     @property
     def id(self) -> str:
@@ -254,6 +305,7 @@ class ChannelSpec:
     osd: bool | None = None
     resume: str = "continuous"
     blocks: list[BlockSpec] = field(default_factory=list)
+    transcode: Any = None  # transcode.Policy or None
 
 
 def parse_time(value: Any, where: str) -> int:
@@ -301,7 +353,7 @@ def _field_match(key: str, want: Any, m: dict) -> bool:
         return _text_match(want, [m.get("category")])
     if key == "tag":
         return _text_match(want, list(m.get("tags") or []) + list(m.get("nfo_tags") or []))
-    if key in {"series", "title", "color_standard"}:
+    if key in {"series", "title", "color_standard", "video_codec"}:
         return _text_match(want, [m.get(key)])
     if key == "path":
         return _text_match(want, [m.get("relpath")])
@@ -317,6 +369,14 @@ def _field_match(key: str, want: Any, m: dict) -> bool:
     if key in {"rating_min", "rating_max"}:
         rating = m.get("rating")
         return rating is not None and (rating >= float(want) if key == "rating_min" else rating <= float(want))
+    if key == "container":
+        return _text_match(want, [Path(m.get("relpath") or "").suffix.lower().lstrip(".")])
+    if key in {"min_height", "max_height"}:
+        height = m.get("height") or 0
+        return bool(height) and (height >= int(want) if key == "min_height" else height <= int(want))
+    if key in {"min_bitrate_kbps", "max_bitrate_kbps"}:
+        rate = m.get("bitrate_kbps")
+        return rate is not None and (rate >= float(want) if key == "min_bitrate_kbps" else rate <= float(want))
     if key in {"min_minutes", "max_minutes"}:
         minutes = (m.get("duration") or 0) / 60
         return minutes >= float(want) if key == "min_minutes" else minutes <= float(want)
@@ -347,7 +407,8 @@ def matches(rule: dict, m: dict) -> bool:
 
 # --- config --------------------------------------------------------------
 
-_NUMERIC = {"year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes"}
+_NUMERIC = {"year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
+            "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps"}
 
 
 def _check_rule(rule: Any, where: str) -> None:
@@ -389,7 +450,10 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
         raise ConfigError(f"invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError("top level must be a mapping with 'channels'")
+    from .transcode import parse_policy, parse_transcode
+
     defaults = data.get("defaults") or {}
+    profiles = parse_transcode(data.get("transcode"), "transcode").profiles
     specs: list[ChannelSpec] = []
     seen: set[int] = set()
     for i, raw in enumerate(data.get("channels") or [], start=1):
@@ -443,6 +507,7 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
             audio_languages=_languages(raw.get("audio_language", defaults.get("audio_language")), where),
             subtitle_languages=_languages(raw.get("subtitles", defaults.get("subtitles")), where),
             osd=None if osd is None else bool(osd), resume=resume, blocks=blocks,
+            transcode=parse_policy(raw.get("transcode"), f"{where} transcode", profiles),
         ))
     return specs
 
@@ -518,7 +583,7 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
         channels.append(Channel(
             number=spec.number, name=spec.name, items=items, format=fmt, order=spec.order, group=spec.group,
             audio_languages=spec.audio_languages, subtitle_languages=spec.subtitle_languages, osd=spec.osd,
-            resume=spec.resume, blocks=blocks,
+            resume=spec.resume, blocks=blocks, transcode=spec.transcode,
         ))
     return channels
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hometv"
-version = "0.4.0"
+version = "0.5.0"
 description = "Themed, always-running TV channels from local video files, served as IPTV."
 readme = "README.md"
 requires-python = ">=3.11"

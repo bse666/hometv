@@ -16,6 +16,7 @@ services:
       HOMETV_SCAN_INTERVAL_MINUTES: "60"
       HOMETV_X264_PRESET: veryfast # ultrafast on a weak CPU
       HOMETV_HWACCEL: none         # auto to use an Intel/AMD GPU (see below)
+      HOMETV_TRANSCODE: auto       # auto = pass 4K through unchanged; transcode or copy
     volumes:
       - /mnt/tank/media:/media:ro
       - /mnt/tank/apps/hometv:/data

@@ -48,6 +48,11 @@ class Settings:
     # none (CPU), auto, vaapi or qsv.
     hwaccel: str = "none"
     hw_device: str = "/dev/dri/renderD128"
+    # What happens to the video track by default: auto, transcode or copy.
+    # auto = pass videos taller than auto_copy_above_height through unchanged
+    # (no CPU-heavy 4K re-encode), transcode everything else.
+    transcode: str = "auto"
+    auto_copy_above_height: int = 1080
 
     @property
     def db_path(self) -> Path:
@@ -85,4 +90,6 @@ class Settings:
             osd_seconds=float(env.get("HOMETV_OSD_SECONDS", defaults.osd_seconds)),
             hwaccel=env.get("HOMETV_HWACCEL", defaults.hwaccel),
             hw_device=env.get("HOMETV_HW_DEVICE", defaults.hw_device),
+            transcode=env.get("HOMETV_TRANSCODE", defaults.transcode).strip().lower() or defaults.transcode,
+            auto_copy_above_height=int(env.get("HOMETV_AUTO_COPY_ABOVE_HEIGHT", defaults.auto_copy_above_height)),
         )

@@ -32,6 +32,8 @@ TrueNAS SCALE 24.10 ("Electric Eel") or newer: *Apps → Discover Apps → ⋮ �
 - Videos are never cropped or stretched. 4:3 content on a 16:9 channel gets black bars left and right, and widescreen content on a 4:3 channel gets bars top and bottom. Anamorphic DVD rips are shown at their real aspect ratio.
 - Every video is converted to one colour space (BT.709, limited range): SD material (BT.601) is converted, HDR (HDR10/HLG) is tone mapped to SDR, and interlaced material is deinterlaced.
 - Aspect ratio and colour are detected for every file, but they are only information. A channel is only limited by format if you write a rule for it.
+- HDR sources are shrunk to the output size *before* tone mapping, which makes 4K HDR several times cheaper to convert.
+- Videos can also be passed through without re-encoding, see [Transcoding or passthrough](#transcoding-or-passthrough). By default anything taller than 1080p (4K) is passed through.
 
 ## Web page
 
@@ -57,6 +59,56 @@ CPU encoding is the default and needs nothing. If your server has an Intel or AM
 2. Set `HOMETV_HWACCEL=auto` (or `vaapi` / `qsv`).
 
 At start HomeTV test-encodes a few frames. If that fails, it stays on CPU and says so in the log; the status page shows the encoder in use. If the GPU fails during playback, the channel falls back to CPU by itself.
+
+## Transcoding or passthrough
+
+Each video is either **transcoded** (re-encoded to the channel's format, the normal case) or **passed through** (`copy`: the original video track is sent as it is, only the audio is converted to AAC stereo). Re-encoding 4K on a CPU is expensive, often too slow for real time even on a fast machine; passing it through costs almost nothing.
+
+| Mode | What happens |
+|---|---|
+| `auto` (default) | pass through videos taller than `copy_above_height` (default 1080, so 4K and up), transcode the rest |
+| `transcode` | always re-encode, optionally with a named profile |
+| `copy` | always pass through |
+
+**Passthrough has drawbacks**, which the editor also points out:
+
+- no scaling, no black bars and no colour normalisation: HDR looks pale on SDR TVs, and players may switch resolution or briefly stutter between programs
+- no channel overlay and no burnt-in subtitles
+- tuning in starts at the nearest keyframe, a few seconds off the schedule
+- the player has to decode the source (e.g. HEVC 4K) and the network has to carry its bitrate
+- codecs MPEG-TS cannot carry (AV1, VP9, ...) are transcoded anyway, and so is a video whose passthrough fails
+
+Set it in `channels.yaml` (or in the editor), globally and per channel. Rules use the same fields as channel rules, the first match wins, and channel rules are checked before the global ones:
+
+```yaml
+transcode:
+  default: auto            # auto | transcode | copy
+  copy_above_height: 1080
+  profile: hd              # profile for transcoded videos (optional)
+  profiles:                # built in: sd (576p), hd (720p), fullhd (1080p)
+    light: {height: 576, preset: superfast, crf: 24, max_bitrate_kbps: 2500}
+  rules:
+    - when: {min_height: 1440}
+      mode: copy
+    - when: {video_codec: [mpeg2video], max_height: 576}
+      mode: transcode
+      profile: light
+
+channels:
+  - number: 5
+    name: Cinema 4K
+    include: [{min_height: 2000}]
+    transcode: {default: copy}
+  - number: 6
+    name: Kids
+    include: [{genre: Animation}]
+    transcode:
+      rules:
+        - when: {hdr: true}
+          mode: transcode    # tone mapped, with overlay and subtitles
+```
+
+Profile keys: `height`, `preset` (x264 speed), `crf` (quality), `max_bitrate_kbps`, `fps`; anything left out comes from the global settings. The editor preview shows per channel how many videos are transcoded and passed through, and the status page shows what each running channel is doing right now. Without a `transcode` section, `HOMETV_TRANSCODE` and `HOMETV_AUTO_COPY_ABOVE_HEIGHT` set the default.
 
 ## Media layout
 
@@ -137,8 +189,12 @@ include:
 | `hdr`, `interlaced` | `true` / `false` |
 | `year_from`, `year_to` | year from the file name |
 | `min_minutes`, `max_minutes` | running time |
+| `video_codec` | e.g. `h264`, `hevc`, `mpeg2video`, `av1` |
+| `container` | file type, e.g. `mkv`, `mp4`, `avi` |
+| `min_height`, `max_height` | picture height in pixels (2160 = 4K) |
+| `min_bitrate_kbps`, `max_bitrate_kbps` | overall bitrate of the file |
 
-Per channel you can also set `audio_language`, `subtitles` and `osd` (see below). Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
+Per channel you can also set `audio_language`, `subtitles`, `osd` (see below) and `transcode` (see [Transcoding or passthrough](#transcoding-or-passthrough)). Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
 
 ### Tuning in
 
@@ -200,8 +256,10 @@ To add a language, copy [`src/hometv/locales/en.json`](src/hometv/locales/en.jso
 | `HOMETV_OSD_SECONDS` | `5` | channel number/name overlay, `0` = off |
 | `HOMETV_HWACCEL` | `none` | `none` (CPU), `auto`, `vaapi`, `qsv` |
 | `HOMETV_HW_DEVICE` | `/dev/dri/renderD128` | GPU device for hardware encoding |
+| `HOMETV_TRANSCODE` | `auto` | default for the video track: `auto`, `transcode` or `copy` (passthrough) |
+| `HOMETV_AUTO_COPY_ABOVE_HEIGHT` | `1080` | `auto` passes through videos taller than this |
 
-CPU use: each channel that someone is watching needs one encoder. At the defaults (720p, `veryfast`) a current 4-core CPU handles several channels at once. On a weak CPU, try `HOMETV_X264_PRESET=ultrafast` or `HOMETV_OUTPUT_HEIGHT=576`.
+CPU use: each channel that someone is watching needs one encoder. At the defaults (720p, `veryfast`) a current 4-core CPU handles several channels at once. On a weak CPU, try `HOMETV_X264_PRESET=ultrafast` or `HOMETV_OUTPUT_HEIGHT=576`. 4K sources are passed through by default because re-encoding them is by far the most expensive part.
 
 ## HTTP endpoints
 

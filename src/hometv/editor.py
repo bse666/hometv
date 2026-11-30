@@ -10,9 +10,11 @@ import html
 import json
 
 from .i18n import Translator
+from .transcode import BUILTIN_PROFILES, MODES, PRESETS
 
-TEXT_FIELDS = ["category", "tag", "genre", "series", "title", "path", "color_standard"]
-NUMBER_FIELDS = ["year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes"]
+TEXT_FIELDS = ["category", "tag", "genre", "series", "title", "path", "color_standard", "video_codec", "container"]
+NUMBER_FIELDS = ["year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
+                 "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps"]
 CHOICE_FIELDS = {"aspect": ["4:3", "16:9"], "hdr": ["true", "false"], "interlaced": ["true", "false"]}
 
 LABEL_KEYS = [
@@ -22,13 +24,18 @@ LABEL_KEYS = [
     "blocks", "blocks_help", "add_block", "block_name", "start", "end", "complex", "form_note", "default",
     "order_interleave", "order_sequential", "order_shuffle", "resume_continuous", "resume_program_start",
     "resume_random", "format_auto", "yes", "no", "block_same_content", "languages_hint",
+    "transcode", "transcode_help", "tc_default", "tc_profile", "tc_copy_above", "tc_profiles", "tc_profiles_help",
+    "add_profile", "profile_name", "height", "preset", "crf", "max_bitrate", "tc_rules", "tc_rules_help", "add_rule",
+    "tc_when", "tc_mode", "mode_auto", "mode_transcode", "mode_copy", "copy_warning", "auto_note",
+    "channel_transcode", "channel_transcode_help", "transcoded", "passed_through", "tc_no_profile", "tc_global",
 ]
 
 
 def render_editor(t: Translator, style: str) -> str:
     labels = {k: t(f"ui.editor.{k}") for k in LABEL_KEYS}
     fields = {f: t(f"ui.field.{f}") for f in TEXT_FIELDS + NUMBER_FIELDS + list(CHOICE_FIELDS)}
-    config = {"labels": labels, "fields": fields, "text": TEXT_FIELDS, "number": NUMBER_FIELDS, "choice": CHOICE_FIELDS}
+    config = {"labels": labels, "fields": fields, "text": TEXT_FIELDS, "number": NUMBER_FIELDS, "choice": CHOICE_FIELDS,
+              "modes": list(MODES), "presets": list(PRESETS), "builtin_profiles": BUILTIN_PROFILES}
     page = PAGE.replace("__STYLE__", style).replace("__LANG__", html.escape(t.lang))
     page = page.replace("__TITLE__", html.escape(labels["title"])).replace("__CONFIG__", json.dumps(config, ensure_ascii=False))
     return page
@@ -41,6 +48,7 @@ PAGE = r"""<!doctype html>
 .tabs button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
 .ch{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.grid.wide{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
 label{font-size:12px;color:var(--muted);display:block}
 input,select{font:inherit;width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 .group{border-left:3px solid var(--accent);padding:6px 10px;margin:8px 0;background:var(--bg);border-radius:6px}
@@ -48,11 +56,13 @@ input,select{font:inherit;width:100%;box-sizing:border-box;padding:5px 7px;borde
 .sep{font-size:12px;font-weight:700;color:var(--accent);margin:2px 0}
 .x{padding:2px 8px}.small{font-size:12px}h3{margin:16px 0 4px;font-size:14px}
 .block{border:1px dashed var(--line);border-radius:8px;padding:8px;margin:8px 0}
+.warn{border-left:3px solid #d97706;background:color-mix(in srgb,#d97706 12%,transparent);padding:6px 10px;border-radius:6px;font-size:12px;white-space:pre-line}
+.prof{display:grid;grid-template-columns:1.2fr 1fr 1.2fr .8fr 1.2fr 28px;gap:6px;margin:4px 0;align-items:end}
 </style></head><body><main>
 <p><a href="/" id=back></a></p>
 <h1 id=title></h1><p class=muted id=help></p>
 <div class="row tabs"><button id=tab-form class=active></button><button id=tab-yaml></button></div>
-<div id=form-view><p class="muted small" id=form-note></p><div id=channels></div><button id=add-channel></button></div>
+<div id=form-view><p class="muted small" id=form-note></p><div id=transcode class=ch></div><div id=channels></div><button id=add-channel></button></div>
 <div id=yaml-view hidden><textarea id=cfg spellcheck=false></textarea></div>
 <div class=row><button id=preview></button><button id=save></button><span id=msg></span></div>
 <div id=out></div>
@@ -108,18 +118,51 @@ function toRule(conds) {
 }
 
 // ---- model -----------------------------------------------------------------
-let model = [];
+let model = [], tcModel = null;
+function tcFrom(raw, global) {
+  raw = (raw && typeof raw === 'object') ? raw : (raw ? {default: raw} : {});
+  const t = {raw, rules: (raw.rules || []).map(r => ({conds: toConds(r.when || {}), mode: r.mode || 'transcode', profile: r.profile || ''}))};
+  if (global) t.profiles = Object.entries(raw.profiles || {}).map(([name, p]) => ({name, ...p}));
+  return t;
+}
+function tcTo(t, global) {
+  const o = {...t.raw};
+  delete o.rules; delete o.profiles;
+  const rules = t.rules.map(r => { const x = {when: toRule(r.conds), mode: r.mode}; if (r.profile) x.profile = r.profile; return x; });
+  if (rules.length) o.rules = rules;
+  if (global) {
+    const profiles = {};
+    for (const p of t.profiles) {
+      if (!p.name) continue;
+      const v = {};
+      for (const k of ['height', 'preset', 'crf', 'max_bitrate_kbps']) if (p[k] !== '' && p[k] != null) v[k] = k === 'preset' ? p[k] : Number(p[k]);
+      profiles[p.name] = v;
+    }
+    if (Object.keys(profiles).length) o.profiles = profiles;
+  }
+  for (const k of Object.keys(o)) if (o[k] === '' || o[k] == null) delete o[k];
+  return Object.keys(o).length ? o : null;
+}
+function profileNames() {
+  return [...new Set([...Object.keys(C.builtin_profiles), ...tcModel.profiles.map(p => p.name).filter(Boolean)])];
+}
 function fromData() {
+  tcModel = tcFrom(data.transcode, true);
   model = (data.channels || []).map(ch => ({
     raw: ch,
+    tc: tcFrom(ch.transcode, false),
     groups: (ch.include || []).map(toConds),
     excludes: (ch.exclude || []).map(toConds),
     blocks: (ch.blocks || []).map(b => ({...b, groups: (b.include || []).map(toConds)})),
   }));
 }
 function toData() {
+  const tc = tcTo(tcModel, true);
+  if (tc) data.transcode = tc; else delete data.transcode;
   data.channels = model.map(m => {
     const ch = {...m.raw};
+    const ctc = tcTo(m.tc, false);
+    if (ctc) ch.transcode = ctc; else delete ch.transcode;
     ch.include = m.groups.map(toRule);
     const ex = m.excludes.map(toRule).filter(r => Object.keys(r).length);
     if (ex.length) ch.exclude = ex; else delete ch.exclude;
@@ -151,7 +194,40 @@ function groupsHtml(path, groups) {
     `<button class=small data-act=addgroup data-path="${path}">+ ${esc(L.add_group)}</button>`;
 }
 function opt(key, prefix) { return [['', L.default], ...key.map(k => [k, L[prefix + k]])]; }
+function modeOpts(withDefault) { return [...(withDefault ? [['', L.tc_global]] : []), ...C.modes.map(k => [k, L['mode_' + k]])]; }
+function profOpts(withDefault) { return [['', withDefault ? L.tc_global : L.tc_no_profile], ...profileNames().map(n => [n, n])]; }
+function warnFor(mode) {
+  if (mode === 'copy') return `<p class=warn>${esc(L.copy_warning)}</p>`;
+  if (mode === 'auto') return `<p class="muted small">${esc(L.auto_note)}</p>`;
+  return '';
+}
+function rulesHtml(path, t) {
+  return t.rules.map((r, ri) => `<div class=block><div class=small><b>${esc(L.tc_when)}</b></div>` +
+      r.conds.map((c, i) => (i ? `<div class=sep>${esc(L.and)}</div>` : '') + condRow(`${path}.rules.${ri}.conds`, c, i)).join('') +
+      `<button class=small data-act=addcond data-path="${path}.rules.${ri}.conds">+ ${esc(L.add_condition)}</button>
+      <div class="grid wide" style="margin-top:6px"><div><label>${esc(L.tc_mode)}</label>${select(modeOpts(false), r.mode, `data-act=tcrule data-path="${path}" data-i=${ri} data-k=mode`)}</div>
+      ${r.mode === 'copy' ? '' : `<div><label>${esc(L.tc_profile)}</label>${select(profOpts(true), r.profile, `data-act=tcrule data-path="${path}" data-i=${ri} data-k=profile`)}</div>`}</div>
+      ${warnFor(r.mode)}<p><button class="small x" data-act=delrule data-path="${path}" data-i=${ri}>${esc(L.remove)}</button></p></div>`).join('') +
+    `<button class=small data-act=addrule data-path="${path}">+ ${esc(L.add_rule)}</button>`;
+}
+function renderTranscode() {
+  const t = tcModel, raw = t.raw;
+  const profRows = t.profiles.map((p, pi) => {
+    const f = (k, type) => `<div><label>${esc(L[k === 'max_bitrate_kbps' ? 'max_bitrate' : k === 'name' ? 'profile_name' : k])}</label><input data-act=tcprof data-i=${pi} data-k=${k} ${type ? `type=${type}` : ''} value="${esc(p[k] ?? '')}"></div>`;
+    return `<div class=prof>${f('name')}${f('height', 'number')}<div><label>${esc(L.preset)}</label>${select([['', L.default], ...C.presets.map(x => [x, x])], p.preset, `data-act=tcprof data-i=${pi} data-k=preset`)}</div>${f('crf', 'number')}${f('max_bitrate_kbps', 'number')}<button class=x data-act=delprof data-i=${pi}>×</button></div>`;
+  }).join('');
+  const builtin = Object.entries(C.builtin_profiles).map(([n, v]) => `${n}: ${v.height}p`).join(', ');
+  $('transcode').innerHTML = `<h3>${esc(L.transcode)}</h3><p class="muted small">${esc(L.transcode_help)}</p>
+    <div class="grid wide"><div><label>${esc(L.tc_default)}</label>${select([['', L.default], ...modeOpts(false)], raw.default, `data-act=tcprop data-path=g data-k=default`)}</div>
+    <div><label>${esc(L.tc_profile)}</label>${select(profOpts(false), raw.profile, `data-act=tcprop data-path=g data-k=profile`)}</div>
+    <div><label>${esc(L.tc_copy_above)}</label><input data-act=tcprop data-path=g data-k=copy_above_height type=number placeholder=1080 value="${esc(raw.copy_above_height ?? '')}"></div></div>
+    ${warnFor(raw.default || 'auto')}
+    <h3>${esc(L.tc_profiles)}</h3><p class="muted small">${esc(L.tc_profiles_help)} ${esc(builtin)}</p>${profRows}
+    <button class=small data-act=addprof>+ ${esc(L.add_profile)}</button>
+    <h3>${esc(L.tc_rules)}</h3><p class="muted small">${esc(L.tc_rules_help)}</p>${rulesHtml('g', t)}`;
+}
 function render() {
+  renderTranscode();
   $('channels').innerHTML = model.map((m, ci) => {
     const ch = m.raw;
     const inp = (k, type = 'text') => `<div><label>${esc(L[k === 'audio_language' ? 'audio' : k])}</label><input data-act=prop data-c=${ci} data-k=${k} type=${type} value="${esc(Array.isArray(ch[k]) ? ch[k].join(', ') : ch[k] ?? '')}"></div>`;
@@ -165,6 +241,10 @@ function render() {
       <p class="muted small">${esc(L.languages_hint)}</p>
       <h3>${esc(L.include)}</h3><p class="muted small">${esc(L.include_help)}</p>${groupsHtml(`c${ci}.groups`, m.groups)}
       <h3>${esc(L.exclude)}</h3><p class="muted small">${esc(L.exclude_help)}</p>${groupsHtml(`c${ci}.excludes`, m.excludes)}
+      <h3>${esc(L.channel_transcode)}</h3><p class="muted small">${esc(L.channel_transcode_help)}</p>
+      <div class="grid wide"><div><label>${esc(L.tc_default)}</label>${select(modeOpts(true), m.tc.raw.default, `data-act=tcprop data-path=c${ci}.tc data-k=default`)}</div>
+      <div><label>${esc(L.tc_profile)}</label>${select(profOpts(true), m.tc.raw.profile, `data-act=tcprop data-path=c${ci}.tc data-k=profile`)}</div></div>
+      ${warnFor(m.tc.raw.default)}${rulesHtml(`c${ci}.tc`, m.tc)}
       <h3>${esc(L.blocks)}</h3><p class="muted small">${esc(L.blocks_help)}</p>
       ${m.blocks.map((b, bi) => `<div class=block><div class=grid>
           <div><label>${esc(L.block_name)}</label><input data-act=bprop data-c=${ci} data-b=${bi} data-k=name value="${esc(b.name ?? '')}"></div>
@@ -177,9 +257,9 @@ function render() {
       <p style="text-align:right"><button class=x data-act=delchannel data-c=${ci}>${esc(L.remove)}</button></p></div>`;
   }).join('');
 }
-function resolve(path) {  // "c0.groups.1" -> array of conditions / groups
+function resolve(path) {  // "c0.groups.1" -> array of conditions / groups; "g..." = global transcode
   const parts = path.split('.');
-  let obj = model[Number(parts[0].slice(1))];
+  let obj = parts[0] === 'g' ? tcModel : model[Number(parts[0].slice(1))];
   for (const p of parts.slice(1)) obj = obj[isNaN(p) ? p : Number(p)];
   return obj;
 }
@@ -201,10 +281,26 @@ function handle(ev, click) {
     return;
   }
   if (act === 'bprop') { const b = model[d.c].blocks[d.b]; if (val === '') delete b[d.k]; else b[d.k] = d.k === 'start' || d.k === 'end' ? timeVal(val) : val; return; }
+  if (act === 'tcprop') {
+    const raw = resolve(d.path).raw;
+    if (val === '') delete raw[d.k]; else raw[d.k] = d.k === 'copy_above_height' ? Number(val) : val;
+    if (ev.type === 'change' && d.k !== 'copy_above_height') render();
+    return;
+  }
+  if (act === 'tcrule') { resolve(d.path).rules[d.i][d.k] = val; if (ev.type === 'change') render(); return; }
+  if (act === 'tcprof') {
+    const p = tcModel.profiles[d.i]; p[d.k] = val;
+    if (ev.type === 'change' && d.k === 'name') render();
+    return;
+  }
   if (act === 'field') { const c = resolve(d.path)[d.i]; c.field = val; c.value = C.choice[val] ? C.choice[val][0] : ''; render(); return; }
   if (act === 'not') { resolve(d.path)[d.i].not = val === '1'; return; }
   if (act === 'value') { resolve(d.path)[d.i].value = val; return; }
   if (!click) return;
+  if (act === 'addrule') resolve(d.path).rules.push({conds: [{field: 'min_height', value: '1440', not: false}], mode: 'copy', profile: ''});
+  if (act === 'delrule') resolve(d.path).rules.splice(Number(d.i), 1);
+  if (act === 'addprof') tcModel.profiles.push({name: 'profile' + (tcModel.profiles.length + 1), height: 576, preset: 'veryfast'});
+  if (act === 'delprof') tcModel.profiles.splice(Number(d.i), 1);
   if (act === 'addcond') resolve(d.path).push({field: 'category', value: '', not: false});
   if (act === 'delcond') resolve(d.path).splice(Number(d.i), 1);
   if (act === 'addgroup') resolve(d.path).push([{field: 'category', value: '', not: false}]);
@@ -216,7 +312,7 @@ function handle(ev, click) {
 }
 $('add-channel').onclick = () => {
   const n = Math.max(0, ...model.map(m => Number(m.raw.number) || 0)) + 1;
-  model.push({raw: {number: n, name: ''}, groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
+  model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
   render();
 };
 
@@ -247,6 +343,7 @@ function show(d) {
   $('out').innerHTML = d.channels.map(c => `<div class=card><b>${c.number} · ${esc(c.name)}</b> <span class=muted>` +
     (c.videos ? `${c.videos} ${esc(L.videos)}, ${c.hours} ${esc(L.hours)} · ${esc(c.format)}` : esc(L.empty)) +
     `</span><div class=muted>${c.sample.map(esc).join(' · ')}</div>` +
+    (c.transcode ? `<div class=muted>${c.transcode.transcode} ${esc(L.transcoded)} · ${c.transcode.copy} ${esc(L.passed_through)}</div>` : '') +
     (c.blocks || []).map(b => `<div class=muted>▸ ${esc(b.time)} ${esc(b.name || '')}: ${b.videos} ${esc(L.videos)}</div>`).join('') + '</div>').join('');
 }
 async function send(method, url) {
