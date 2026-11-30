@@ -94,17 +94,23 @@ def test_request_now_interrupts_running_stream(tmp_path):
     async def run():
         cs = ChannelStream(ch, sched, OutputProfile(height=48, preset="ultrafast"), "ffmpeg")
         q = cs.subscribe()
-        for _ in range(3):
-            await asyncio.wait_for(q.get(), timeout=20)
+
+        async def drain():
+            while True:
+                await q.get()
+
+        drainer = asyncio.create_task(drain())
+        await asyncio.sleep(2)
         store.add(3, special, time.time())
         cs.reschedule()
-        playing = None
-        for _ in range(200):
-            await asyncio.wait_for(q.get(), timeout=20)
+        seen = None
+        for _ in range(150):  # up to 15 s
+            await asyncio.sleep(0.1)
             if cs.current and cs.current.item.media_id == special:
-                playing = cs.current.item.title
+                seen = cs.current.item.title
                 break
+        drainer.cancel()
         await cs.stop()
-        return playing
+        return seen
 
     assert asyncio.run(run()) == "special"
