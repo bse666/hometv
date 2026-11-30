@@ -59,6 +59,8 @@ def test_conflict_suggests_next_free_start(tmp_path):
     with pytest.raises(RequestConflict) as exc:
         store.add(5, long, now + 60, now=now)
     assert exc.value.suggested == first.end + 30 * 60 + 90 * 60
+    assert store.suggest(5, long, now + 60) == ("Film 1", exc.value.suggested)
+    assert store.suggest(5, short, first.end) is None  # fits, nothing to suggest
     # Taking the suggestion works; other channels are not affected.
     assert store.add(5, short, first.end, now=now).start == first.end
     assert store.add(6, short, now + 5, now=now).start == now + 5

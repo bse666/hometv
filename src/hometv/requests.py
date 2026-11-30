@@ -102,6 +102,16 @@ class RequestStore:
             self.version += 1
         return Request(rid, channel, item, start)
 
+    def suggest(self, channel: int, media_id: int, start: float) -> tuple[str, float] | None:
+        """For a clashing order: the title in the way and the next free start, or None if it fits."""
+        m = db.get_media(self.conn, media_id)
+        if not m or not m.get("duration"):
+            return None
+        duration = float(m["duration"])
+        orders = self.for_channel(channel)
+        clash = next((q for q in orders if start < q.end and q.start < start + duration), None)
+        return (clash.item.display_title, next_free(orders, start, duration)) if clash else None
+
     def delete(self, request_id: int) -> bool:
         with self.lock:
             ok = db.delete_request(self.conn, request_id)
