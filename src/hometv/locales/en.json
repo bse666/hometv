@@ -148,5 +148,13 @@
   "ui.guide_page.earlier": "← Earlier",
   "ui.guide_page.later": "Later →",
   "ui.guide_page.now": "Now",
-  "ui.guide_page.hours": "{hours} h"
+  "ui.guide_page.hours": "{hours} h",
+  "ui.editor.rotation": "Repeats",
+  "ui.editor.rotation_help": "For random order: how long before the same video may run again, and how many episodes of one series may run back to back (0 = no limit). Best effort: a small channel repeats sooner.",
+  "ui.editor.no_repeat_hours": "Same video again after (hours)",
+  "ui.editor.max_in_a_row": "Max. episodes of a series in a row",
+  "ui.editor.weights": "Weighting",
+  "ui.editor.weights_help": "Matching videos come up this many times per loop (1–10), spread over the loop. The first matching line counts.",
+  "ui.editor.add_weight": "Add weighting",
+  "ui.editor.weight": "Weight (times per loop)"
 }
