@@ -200,6 +200,24 @@ include:
 
 Per channel you can also set `audio_language`, `subtitles`, `osd` (see below) and `transcode` (see [Transcoding or passthrough](#transcoding-or-passthrough)). Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
 
+### Repeats and weighting
+
+```yaml
+  - number: 6
+    name: Sitcoms
+    order: shuffle
+    no_repeat_hours: 24      # the same episode not again within a day
+    max_in_a_row: 2          # at most two episodes of one series back to back
+    include: [{genre: Sitcom}]
+    weights:                 # first matching line counts, 1-10
+      - when: {series: "The Simpsons"}
+        weight: 3            # comes up three times per loop
+      - when: {year_to: 1979}
+        weight: 2
+```
+
+`weights` work with every order: with `interleave` a heavier series gets extra turns in the rotation, with `sequential` the heavier videos are played again after the full pass, and with `shuffle` they are mixed in. `no_repeat_hours` and `max_in_a_row` apply to `shuffle` (the other orders already spread things out). They are best effort: a channel with only a few hours of videos has to repeat sooner. Both can also go under `defaults:` for all channels.
+
 ### Tuning in
 
 `resume` decides what you see when you switch to a channel that nobody was watching:

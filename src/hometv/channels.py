@@ -85,6 +85,12 @@ EXAMPLE_CONFIG = """\
 #            plays. A block without include rules uses the channel's
 #            content (useful with its own order or exclude).
 #            Programs are cut when a block starts or ends, like on TV.
+#   no_repeat_hours  random order only: the same video does not come up
+#            again within this many hours (best effort on small channels)
+#   max_in_a_row     random order only: at most this many episodes of one
+#            series back to back
+#   weights  matching videos come up several times per loop (1-10):
+#              weights: [{when: {series: "The Simpsons"}, weight: 3}]
 #   transcode  per-channel transcoding, same keys as the top-level
 #            transcode section below except profiles; its rules are
 #            checked before the global ones.
@@ -124,6 +130,7 @@ channels:
   - number: 2
     name: Movies
     order: shuffle
+    no_repeat_hours: 48
     include:
       - category: [Movies, Filme]
     exclude:
@@ -245,6 +252,8 @@ class Block:
     items: list[Item]
     order: str = "interleave"
     name: str | None = None
+    # What the playlist loops through: items, repeated by weight. None = items.
+    sequence: list[Item] | None = None
 
     @property
     def label(self) -> str:
@@ -277,6 +286,10 @@ class Channel:
     blocks: list[Block] = field(default_factory=list)
     # Effective transcoding policy (channel rules first, then the global ones).
     transcode: Any = None
+    # What the playlist loops through: items, repeated by weight. None = items.
+    sequence: list[Item] | None = None
+    no_repeat_hours: float = 0.0  # same video not again within this time (shuffle)
+    max_in_a_row: int = 0  # at most this many episodes of one series back to back (shuffle); 0 = no limit
 
     @property
     def id(self) -> str:
@@ -306,6 +319,9 @@ class ChannelSpec:
     resume: str = "continuous"
     blocks: list[BlockSpec] = field(default_factory=list)
     transcode: Any = None  # transcode.Policy or None
+    weights: list[tuple[dict, int]] = field(default_factory=list)
+    no_repeat_hours: float = 0.0
+    max_in_a_row: int = 0
 
 
 def parse_time(value: Any, where: str) -> int:
@@ -508,8 +524,48 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
             subtitle_languages=_languages(raw.get("subtitles", defaults.get("subtitles")), where),
             osd=None if osd is None else bool(osd), resume=resume, blocks=blocks,
             transcode=parse_policy(raw.get("transcode"), f"{where} transcode", profiles),
+            weights=_weights(raw.get("weights", defaults.get("weights")), f"{where} weights"),
+            no_repeat_hours=_number(raw.get("no_repeat_hours", defaults.get("no_repeat_hours", 0)),
+                                    f"{where} no_repeat_hours", 0, 24 * 60),
+            max_in_a_row=int(_number(raw.get("max_in_a_row", defaults.get("max_in_a_row", 0)),
+                                     f"{where} max_in_a_row", 0, 100)),
         ))
     return specs
+
+
+def _number(value: Any, where: str, low: float, high: float) -> float:
+    if value in (None, ""):
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where}: must be a number") from exc
+    if not low <= number <= high:
+        raise ConfigError(f"{where}: must be between {low:g} and {high:g}")
+    return number
+
+
+def _weights(raw: Any, where: str) -> list[tuple[dict, int]]:
+    """[{when: rule, weight: 3}, ...]: matching videos come up this many times per loop."""
+    if raw in (None, []):
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError(f"{where}: expected a list like [{{when: {{series: Simpsons}}, weight: 3}}]")
+    out = []
+    for i, w in enumerate(raw, start=1):
+        ww = f"{where} #{i}"
+        if not isinstance(w, dict) or "weight" not in w:
+            raise ConfigError(f"{ww}: expected {{when: {{...}}, weight: 2}}")
+        rule = w.get("when") or {}
+        _check_rule(rule, f"{ww} when")
+        try:
+            weight = int(w["weight"])
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"{ww}: weight must be a whole number") from exc
+        if not 1 <= weight <= 10:
+            raise ConfigError(f"{ww}: weight must be between 1 and 10")
+        out.append((rule, weight))
+    return out
 
 
 def auto_specs(media: list[dict], everything: str = "Everything") -> list[ChannelSpec]:
@@ -530,21 +586,35 @@ def _library_key(it: Item):
     )
 
 
-def order_items(items: list[Item], order: str) -> list[Item]:
+def order_items(items: list[Item], order: str, weights: dict[int, int] | None = None) -> list[Item]:
+    """The loop of a channel. With ``weights`` (media id -> n), a video
+    comes up n times per loop, spread out instead of back to back."""
+    weights = weights or {}
     items = sorted(items, key=_library_key)
+    w = lambda it: weights.get(it.media_id, 1)
     if order != "interleave":
-        return items  # shuffle is applied per cycle by the schedule
+        # shuffle is applied per cycle by the schedule; sequential plays the
+        # library, then again everything with weight >= 2, and so on.
+        top = max((w(it) for it in items), default=1)
+        return [it for r in range(top) for it in items if w(it) > r]
     groups: dict[str, list[Item]] = {}
     for it in items:
         groups.setdefault(it.series or f"\0{it.relpath}", []).append(it)
-    queues = [g for _, g in sorted(groups.items(), key=lambda kv: kv[0].casefold())]
+    queues = []
+    for _, g in sorted(groups.items(), key=lambda kv: kv[0].casefold()):
+        gw = max(w(it) for it in g)  # a series is as heavy as its heaviest episode
+        queues.append((gw, [it for _ in range(gw) for it in g]))
+    total = sum(len(q) for _, q in queues)
     out: list[Item] = []
-    depth = 0
-    while len(out) < len(items):
-        for q in queues:
-            if depth < len(q):
-                out.append(q[depth])
-        depth += 1
+    pos = [0] * len(queues)
+    top = max((gw for gw, _ in queues), default=1)
+    while len(out) < total:
+        # One round: every series once, heavier series again in extra turns.
+        for turn in range(top):
+            for n, (gw, q) in enumerate(queues):
+                if gw > turn and pos[n] < len(q):
+                    out.append(q[pos[n]])
+                    pos[n] += 1
     return out
 
 
@@ -566,7 +636,16 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
             for m in chosen:
                 weight[m.get("aspect") or "16:9"] += m["duration"]
             fmt = "4:3" if weight["4:3"] > weight["16:9"] else "16:9"
+        weights = {}
+        if spec.weights:
+            for m in playable:
+                for rule, weight in spec.weights:
+                    if matches(rule, m):
+                        if weight != 1:
+                            weights[m["id"]] = weight
+                        break
         items = order_items([Item.from_row(m) for m in chosen], spec.order)
+        sequence = order_items(items, spec.order, weights) if weights else None
         blocks = []
         for bs in spec.blocks:
             if bs.include:
@@ -578,12 +657,14 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
                 log.warning("channel %s: block %s has no matching videos, skipping", spec.number, bs.name or bs.start)
                 continue
             order = bs.order or spec.order
-            blocks.append(Block(start=bs.start, end=bs.end, items=order_items([Item.from_row(m) for m in rows], order),
-                                order=order, name=bs.name))
+            b_items = order_items([Item.from_row(m) for m in rows], order)
+            blocks.append(Block(start=bs.start, end=bs.end, items=b_items, order=order, name=bs.name,
+                                sequence=order_items(b_items, order, weights) if weights else None))
         channels.append(Channel(
             number=spec.number, name=spec.name, items=items, format=fmt, order=spec.order, group=spec.group,
             audio_languages=spec.audio_languages, subtitle_languages=spec.subtitle_languages, osd=spec.osd,
-            resume=spec.resume, blocks=blocks, transcode=spec.transcode,
+            resume=spec.resume, blocks=blocks, transcode=spec.transcode, sequence=sequence,
+            no_repeat_hours=spec.no_repeat_hours, max_in_a_row=spec.max_in_a_row,
         ))
     return channels
 

@@ -28,6 +28,7 @@ LABEL_KEYS = [
     "add_profile", "profile_name", "height", "preset", "crf", "max_bitrate", "tc_rules", "tc_rules_help", "add_rule",
     "tc_when", "tc_mode", "mode_auto", "mode_transcode", "mode_copy", "copy_warning", "auto_note",
     "channel_transcode", "channel_transcode_help", "transcoded", "passed_through", "tc_no_profile", "tc_global",
+    "rotation", "rotation_help", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
 ]
 
 
@@ -151,6 +152,7 @@ function fromData() {
   model = (data.channels || []).map(ch => ({
     raw: ch,
     tc: tcFrom(ch.transcode, false),
+    weights: (ch.weights || []).map(w => ({conds: toConds(w.when || {}), weight: w.weight ?? 2})),
     groups: (ch.include || []).map(toConds),
     excludes: (ch.exclude || []).map(toConds),
     blocks: (ch.blocks || []).map(b => ({...b, groups: (b.include || []).map(toConds)})),
@@ -162,6 +164,8 @@ function toData() {
   data.channels = model.map(m => {
     const ch = {...m.raw};
     const ctc = tcTo(m.tc, false);
+    const weights = m.weights.map(w => ({when: toRule(w.conds), weight: Number(w.weight) || 1}));
+    if (weights.length) ch.weights = weights; else delete ch.weights;
     if (ctc) ch.transcode = ctc; else delete ch.transcode;
     ch.include = m.groups.map(toRule);
     const ex = m.excludes.map(toRule).filter(r => Object.keys(r).length);
@@ -241,6 +245,14 @@ function render() {
       <p class="muted small">${esc(L.languages_hint)}</p>
       <h3>${esc(L.include)}</h3><p class="muted small">${esc(L.include_help)}</p>${groupsHtml(`c${ci}.groups`, m.groups)}
       <h3>${esc(L.exclude)}</h3><p class="muted small">${esc(L.exclude_help)}</p>${groupsHtml(`c${ci}.excludes`, m.excludes)}
+      <h3>${esc(L.rotation)}</h3><p class="muted small">${esc(L.rotation_help)}</p>
+      <div class=grid>${inp('no_repeat_hours', 'number')}${inp('max_in_a_row', 'number')}</div>
+      <h3>${esc(L.weights)}</h3><p class="muted small">${esc(L.weights_help)}</p>
+      ${m.weights.map((w, wi) => `<div class=block>` + w.conds.map((c, i) => (i ? `<div class=sep>${esc(L.and)}</div>` : '') + condRow(`c${ci}.weights.${wi}.conds`, c, i)).join('') +
+        `<button class=small data-act=addcond data-path="c${ci}.weights.${wi}.conds">+ ${esc(L.add_condition)}</button>
+        <div class=grid style="margin-top:6px"><div><label>${esc(L.weight)}</label><input type=number min=1 max=10 data-act=wprop data-c=${ci} data-i=${wi} value="${esc(w.weight)}"></div></div>
+        <p><button class="small x" data-act=delweight data-c=${ci} data-i=${wi}>${esc(L.remove)}</button></p></div>`).join('')}
+      <button class=small data-act=addweight data-c=${ci}>+ ${esc(L.add_weight)}</button>
       <h3>${esc(L.channel_transcode)}</h3><p class="muted small">${esc(L.channel_transcode_help)}</p>
       <div class="grid wide"><div><label>${esc(L.tc_default)}</label>${select(modeOpts(true), m.tc.raw.default, `data-act=tcprop data-path=c${ci}.tc data-k=default`)}</div>
       <div><label>${esc(L.tc_profile)}</label>${select(profOpts(true), m.tc.raw.profile, `data-act=tcprop data-path=c${ci}.tc data-k=profile`)}</div></div>
@@ -274,7 +286,7 @@ function handle(ev, click) {
   if (act === 'prop') {
     const ch = model[d.c].raw;
     if (val === '') delete ch[d.k];
-    else if (d.k === 'number') ch[d.k] = Number(val);
+    else if (d.k === 'number' || d.k === 'no_repeat_hours' || d.k === 'max_in_a_row') ch[d.k] = Number(val);
     else if (d.k === 'osd') ch[d.k] = val === 'true';
     else if (d.k === 'audio_language' || d.k === 'subtitles') { const v = val.split(',').map(s => s.trim()).filter(Boolean); ch[d.k] = v.length === 1 ? v[0] : v; }
     else ch[d.k] = val;
@@ -287,6 +299,7 @@ function handle(ev, click) {
     if (ev.type === 'change' && d.k !== 'copy_above_height') render();
     return;
   }
+  if (act === 'wprop') { model[d.c].weights[d.i].weight = Number(val); return; }
   if (act === 'tcrule') { resolve(d.path).rules[d.i][d.k] = val; if (ev.type === 'change') render(); return; }
   if (act === 'tcprof') {
     const p = tcModel.profiles[d.i]; p[d.k] = val;
@@ -297,6 +310,8 @@ function handle(ev, click) {
   if (act === 'not') { resolve(d.path)[d.i].not = val === '1'; return; }
   if (act === 'value') { resolve(d.path)[d.i].value = val; return; }
   if (!click) return;
+  if (act === 'addweight') model[d.c].weights.push({conds: [{field: 'series', value: '', not: false}], weight: 2});
+  if (act === 'delweight') model[d.c].weights.splice(Number(d.i), 1);
   if (act === 'addrule') resolve(d.path).rules.push({conds: [{field: 'min_height', value: '1440', not: false}], mode: 'copy', profile: ''});
   if (act === 'delrule') resolve(d.path).rules.splice(Number(d.i), 1);
   if (act === 'addprof') tcModel.profiles.push({name: 'profile' + (tcModel.profiles.length + 1), height: 576, preset: 'veryfast'});
@@ -312,7 +327,7 @@ function handle(ev, click) {
 }
 $('add-channel').onclick = () => {
   const n = Math.max(0, ...model.map(m => Number(m.raw.number) || 0)) + 1;
-  model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
+  model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), weights: [], groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
   render();
 };
 

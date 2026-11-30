@@ -53,22 +53,119 @@ class Slot:
         return max(0.0, min(self.skip + now - self.start, self.item.duration))
 
 
+WINDOW = 300  # candidates looked at per pick when spacing out repeats
+
+
+def space_out(items: list[Item], gap: float, max_in_a_row: int, history: dict[int, float] | None = None) -> list[Item]:
+    """Reorder so the same video is not repeated within ``gap`` seconds and
+    no series runs more than ``max_in_a_row`` times back to back.
+
+    Greedy and best effort: when nothing fits (tiny channels), the video
+    that aired longest ago goes next. ``history`` maps media ids to when
+    they last ended, relative to the start of ``items`` (negative = before).
+    """
+    remaining = list(items)
+    last = dict(history or {})
+    out: list[Item] = []
+    t = 0.0
+    run_series, run_len = None, 0
+    while remaining:
+        pick, best, best_score = None, 0, None
+        for idx, it in enumerate(remaining[:WINDOW]):
+            ended = last.get(it.media_id)
+            gap_ok = gap <= 0 or ended is None or t - ended >= gap
+            row_ok = max_in_a_row <= 0 or not it.series or it.series != run_series or run_len < max_in_a_row
+            if gap_ok and row_ok:
+                pick = idx
+                break
+            score = (row_ok, -(ended if ended is not None else -1e18))
+            if best_score is None or score > best_score:
+                best, best_score = idx, score
+        it = remaining.pop(best if pick is None else pick)
+        out.append(it)
+        run_len = run_len + 1 if it.series and it.series == run_series else 1
+        run_series = it.series
+        t += it.duration
+        last[it.media_id] = t
+    return out
+
+
+def _fix_head(items: list[Item], history: dict[int, float], gap: float) -> list[Item]:
+    """Move videos that would repeat right after the previous loop away from
+    the start, swapping them with videos from the middle of the loop. The
+    end of the loop stays as it is, so the next loop's check stays valid."""
+    items = list(items)
+    total = sum(it.duration for it in items)
+    if total <= 2 * gap:
+        return items
+
+    def starts() -> list[float]:
+        return list(itertools.accumulate((it.duration for it in items), initial=0.0))[:-1]
+
+    st = starts()
+    i = 0
+    while i < len(items) and st[i] < gap:
+        it = items[i]
+        ended = history.get(it.media_id)
+        if ended is not None and st[i] - ended < gap:
+            for j in range(i + 1, len(items)):
+                if st[j] < gap:
+                    continue
+                if st[j] + items[j].duration > total - gap:
+                    break
+                other = items[j]
+                o_end = history.get(other.media_id)
+                if other.media_id == it.media_id or (o_end is not None and st[i] - o_end < gap):
+                    continue
+                # The moved video must not land next to another airing of itself.
+                if any(x.media_id == it.media_id and abs(st[k] - st[j]) < gap for k, x in enumerate(items)):
+                    continue
+                items[i], items[j] = other, it
+                st = starts()
+                break
+        i += 1
+    return items
+
+
 class Playlist:
     """One looping playlist on a virtual clock (seconds of air time)."""
 
-    def __init__(self, items: list[Item], order: str, seed: str):
+    def __init__(self, items: list[Item], order: str, seed: str, no_repeat_hours: float = 0.0, max_in_a_row: int = 0):
         if not items:
             raise ValueError("playlist has no items")
         self.items = items
         self.order = order
         self.seed = seed
+        self.gap = max(0.0, no_repeat_hours) * 3600
+        self.max_in_a_row = max(0, max_in_a_row)
         self.cycle_length = sum(it.duration for it in items)
         self._cycle = lru_cache(maxsize=8)(self._build_cycle)
+        self._base = lru_cache(maxsize=8)(self._build_base)
 
-    def _build_cycle(self, cycle: int) -> tuple[list[Item], list[float]]:
+    @property
+    def spaced(self) -> bool:
+        return self.order == "shuffle" and (self.gap > 0 or self.max_in_a_row > 0)
+
+    def _build_base(self, cycle: int) -> list[Item]:
         items = list(self.items)
         if self.order == "shuffle":
             random.Random(f"{self.seed}:{cycle}").shuffle(items)
+            if self.spaced:
+                items = space_out(items, self.gap, self.max_in_a_row)
+        return items
+
+    def _build_cycle(self, cycle: int) -> tuple[list[Item], list[float]]:
+        items = self._build_base(cycle)
+        if self.spaced and self.gap > 0:
+            # Look at the end of the previous loop.
+            history: dict[int, float] = {}
+            t = 0.0
+            for it in reversed(self._base(cycle - 1)):
+                history.setdefault(it.media_id, -t)  # it ended t seconds before this loop
+                t += it.duration
+                if t > self.gap:
+                    break
+            items = _fix_head(items, history, self.gap)
         starts = list(itertools.accumulate((it.duration for it in items), initial=0.0))[:-1]
         return items, starts
 
@@ -100,7 +197,8 @@ class Schedule:
             raise ValueError("channel has no items")
         self.channel = channel
         self.epoch = epoch
-        self.playlist = Playlist(channel.items, channel.order, channel.seed)
+        self.playlist = Playlist(channel.sequence or channel.items, channel.order, channel.seed,
+                                 getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0))
         self.cycle_length = self.playlist.cycle_length
 
     def at(self, now: float) -> Slot:
@@ -137,7 +235,9 @@ class BlockSchedule(Schedule):
         self.tz = tz or local_zone()
         # Segment 0 is the regular content; 1.. are the blocks.
         self.playlists = [self.playlist] + [
-            Playlist(b.items, b.order, f"{channel.seed}:block{n}") for n, b in enumerate(channel.blocks)
+            Playlist(b.sequence or b.items, b.order, f"{channel.seed}:block{n}",
+                     getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0))
+            for n, b in enumerate(channel.blocks)
         ]
         # Daily windows as (start_min, end_min, segment), covering 0..1440.
         marks: list[tuple[int, int, int]] = []
