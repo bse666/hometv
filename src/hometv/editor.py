@@ -32,7 +32,8 @@ LABEL_KEYS = [
     "breaks", "breaks_help", "channel_breaks", "br_mode", "br_default", "br_off", "br_own", "br_ident", "br_ident_help",
     "br_commercials", "br_commercials_help", "br_count", "br_fill", "br_fill_off", "br_fillers", "br_fillers_help",
     "from_template", "br_template", "br_template_pick",
-    "requests", "rotation", "rotation_help", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
+    "requests", "rotation", "rotation_help", "sec_basics", "sec_content", "sec_rotation", "side_global", "side_channels",
+    "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
 ]
 
 
@@ -52,26 +53,66 @@ PAGE = r"""<!doctype html>
 <title>__TITLE__ · HomeTV</title>__STYLE__
 <style>
 .tabs button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
-.ch{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+main{max-width:1200px}
+.ch{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
 .grid.wide{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
 label{font-size:12px;color:var(--muted);display:block}
-input,select{font:inherit;width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+input,select{font:inherit;width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);min-width:0}
 .group{border-left:3px solid var(--accent);padding:6px 10px;margin:8px 0;background:var(--bg);border-radius:6px}
-.cond{display:grid;grid-template-columns:200px 90px 1fr 28px;gap:6px;margin:4px 0;align-items:center}
+.cond{display:grid;grid-template-columns:200px 90px 1fr 32px;gap:6px;margin:4px 0;align-items:center}
 .sep{font-size:12px;font-weight:700;color:var(--accent);margin:2px 0}
 .x{padding:2px 8px}.small{font-size:12px}h3{margin:16px 0 4px;font-size:14px}
 .block{border:1px dashed var(--line);border-radius:8px;padding:8px;margin:8px 0}
 .warn{border-left:3px solid #d97706;background:color-mix(in srgb,#d97706 12%,transparent);padding:6px 10px;border-radius:6px;font-size:12px;white-space:pre-line}
-.prof{display:grid;grid-template-columns:1.2fr 1fr 1.2fr .8fr 1.2fr 28px;gap:6px;margin:4px 0;align-items:end}
+.prof{display:grid;grid-template-columns:1.2fr 1fr 1.2fr .8fr 1.2fr 32px;gap:6px;margin:4px 0;align-items:end}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:20px;align-items:start}
+aside{position:sticky;top:12px;max-height:calc(100vh - 90px);overflow:auto}
+#side{display:flex;flex-direction:column;gap:2px}
+.nav{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:6px 8px;border-radius:10px;border:1px solid transparent;background:none}
+.nav:hover{background:var(--card)}.nav.active{background:var(--card);border-color:var(--accent)}
+.nav .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.25}
+.nav small{display:block;color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.badge{flex:none;width:38px;height:28px;border-radius:7px;color:#fff;font-weight:700;display:grid;place-items:center;font-size:13px;background:var(--line)}
+.badge.g{color:var(--fg);font-size:15px}
+.side-h{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:12px 8px 4px}
+.side-actions{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+details.sec{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0 0 10px}
+details.sec>summary{cursor:pointer;padding:11px 14px;font-weight:600;list-style:none;display:flex;gap:8px;align-items:baseline}
+details.sec>summary::-webkit-details-marker{display:none}
+details.sec>summary::before{content:'▸';color:var(--muted);display:inline-block;transition:transform .15s}
+details.sec[open]>summary::before{transform:rotate(90deg)}
+summary .sum{margin-left:auto;font-weight:400;color:var(--muted);font-size:12px;text-align:right}
+details.sec>.body{padding:0 14px 14px}details.sec>.body>h3:first-child{margin-top:0}
+.chead{display:flex;align-items:center;gap:12px;margin:0 0 12px}.chead .badge{width:60px;height:44px;font-size:20px;border-radius:10px}
+.chead h2{margin:0;font-size:20px;overflow-wrap:anywhere}.chead .muted{margin:0}
+.danger{color:#dc2626}
+.actions{position:sticky;bottom:0;z-index:5;background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:blur(6px);border-top:1px solid var(--line);padding:10px 0;margin:12px 0 0}
+#out .card{cursor:pointer;border-left-width:6px}
+@media (max-width:760px){
+  main{padding:16px 12px}h1{font-size:22px}
+  .layout{grid-template-columns:minmax(0,1fr);gap:8px}
+  aside{position:static;max-height:none;overflow:visible}
+  #side{flex-direction:row;overflow-x:auto;gap:6px;padding-bottom:4px;scroll-snap-type:x proximity}
+  .side-h{display:none}
+  .nav{flex:none;width:auto;max-width:190px;border-color:var(--line);background:var(--card);scroll-snap-align:start}
+  .side-actions{flex-direction:row}.side-actions>*{flex:1}
+  .cond{grid-template-columns:minmax(0,1fr) 96px}.cond>:nth-child(3){grid-column:1}
+  .prof{grid-template-columns:1fr 1fr}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}.grid.wide{grid-template-columns:1fr}
+  details.sec>.body{padding:0 10px 12px}details.sec>summary{padding:11px 10px}
+  .group{padding:6px}
+}
 </style></head><body><main>
 <p><a href="/" id=back></a></p>
 <h1 id=title></h1><p class=muted id=help></p>
 <div class="row tabs"><button id=tab-form class=active></button><button id=tab-yaml></button></div>
-<div id=form-view><p class="muted small" id=form-note></p><div id=transcode class=ch></div><div id=breaks class=ch></div><div id=channels></div><div class=row><button id=add-channel></button><select id=from-template style="max-width:340px"></select></div></div>
+<div id=form-view><p class="muted small" id=form-note></p>
+<div class=layout><aside><nav id=side></nav><div class=side-actions><button id=add-channel></button><select id=from-template></select></div></aside>
+<section id=panel></section></div></div>
 <div id=yaml-view hidden><textarea id=cfg spellcheck=false></textarea></div>
-<div class=row><button id=preview></button><button id=save></button><span id=msg></span></div>
 <div id=out></div>
+<div class="row actions"><button id=preview></button><button id=save></button><span id=msg></span></div>
 <script>
 const C = __CONFIG__, L = C.labels, F = C.fields;
 const $ = id => document.getElementById(id);
@@ -198,7 +239,8 @@ function toData() {
     const weights = m.weights.map(w => ({when: toRule(w.conds), weight: Number(w.weight) || 1}));
     if (weights.length) ch.weights = weights; else delete ch.weights;
     if (ctc) ch.transcode = ctc; else delete ch.transcode;
-    ch.include = m.groups.map(toRule);
+    const inc = m.groups.map(toRule).filter(r => Object.keys(r).length);
+    if (inc.length || !ch.template) ch.include = inc; else delete ch.include;
     const ex = m.excludes.map(toRule).filter(r => Object.keys(r).length);
     if (ex.length) ch.exclude = ex; else delete ch.exclude;
     const blocks = m.blocks.map(b => { const o = {...b}; delete o.groups; const inc = b.groups.map(toRule).filter(r => Object.keys(r).length);
@@ -215,7 +257,7 @@ function select(options, current, attrs) {
   return `<select ${attrs}>` + options.map(([v, label]) => `<option value="${esc(v)}" ${String(current ?? '') === String(v) ? 'selected' : ''}>${esc(label)}</option>`).join('') + '</select>';
 }
 function condRow(path, c, i) {
-  if (c.complex) return `<div class=cond><span class="muted small" style="grid-column:1/4">${esc(L.complex)}: <code>${esc(JSON.stringify(c.complex))}</code></span><button class=x data-act=delcond data-path="${path}" data-i=${i}>×</button></div>`;
+  if (c.complex) return `<div class=cond><span class="muted small" style="grid-column:1/-2">${esc(L.complex)}: <code>${esc(JSON.stringify(c.complex))}</code></span><button class=x data-act=delcond data-path="${path}" data-i=${i}>×</button></div>`;
   const fieldSel = select(FIELDS.map(f => [f, F[f]]), c.field, `data-act=field data-path="${path}" data-i=${i}`);
   const notSel = select([['0', '='], ['1', L.is_not]], c.not ? '1' : '0', `data-act=not data-path="${path}" data-i=${i}`);
   const input = C.choice[c.field] ? select(C.choice[c.field].map(v => [v, v === 'true' ? L.yes : v === 'false' ? L.no : v]), c.value, `data-act=value data-path="${path}" data-i=${i}`)
@@ -245,14 +287,14 @@ function rulesHtml(path, t) {
       ${warnFor(r.mode)}<p><button class="small x" data-act=delrule data-path="${path}" data-i=${ri}>${esc(L.remove)}</button></p></div>`).join('') +
     `<button class=small data-act=addrule data-path="${path}">+ ${esc(L.add_rule)}</button>`;
 }
-function renderTranscode() {
+function transcodeHtml() {
   const t = tcModel, raw = t.raw;
   const profRows = t.profiles.map((p, pi) => {
     const f = (k, type) => `<div><label>${esc(L[k === 'max_bitrate_kbps' ? 'max_bitrate' : k === 'name' ? 'profile_name' : k])}</label><input data-act=tcprof data-i=${pi} data-k=${k} ${type ? `type=${type}` : ''} value="${esc(p[k] ?? '')}"></div>`;
     return `<div class=prof>${f('name')}${f('height', 'number')}<div><label>${esc(L.preset)}</label>${select([['', L.default], ...C.presets.map(x => [x, x])], p.preset, `data-act=tcprof data-i=${pi} data-k=preset`)}</div>${f('crf', 'number')}${f('max_bitrate_kbps', 'number')}<button class=x data-act=delprof data-i=${pi}>×</button></div>`;
   }).join('');
   const builtin = Object.entries(C.builtin_profiles).map(([n, v]) => `${n}: ${v.height}p`).join(', ');
-  $('transcode').innerHTML = `<h3>${esc(L.transcode)}</h3><p class="muted small">${esc(L.transcode_help)}</p>
+  return `<h2 style="margin-top:0">${esc(L.transcode)}</h2><p class="muted small">${esc(L.transcode_help)}</p>
     <div class="grid wide"><div><label>${esc(L.tc_default)}</label>${select([['', L.default], ...modeOpts(false)], raw.default, `data-act=tcprop data-path=g data-k=default`)}</div>
     <div><label>${esc(L.tc_profile)}</label>${select(profOpts(false), raw.profile, `data-act=tcprop data-path=g data-k=profile`)}</div>
     <div><label>${esc(L.tc_copy_above)}</label><input data-act=tcprop data-path=g data-k=copy_above_height type=number placeholder=1080 value="${esc(raw.copy_above_height ?? '')}"></div></div>
@@ -270,39 +312,53 @@ function breaksHtml(path, b) {
     <h3>${esc(L.br_commercials)}</h3><p class="muted small">${esc(L.br_commercials_help)}</p>${groupsHtml(`${path}.commercials`, b.commercials)}
     <h3>${esc(L.br_fillers)}</h3><p class="muted small">${esc(L.br_fillers_help)}</p>${groupsHtml(`${path}.fillers`, b.fillers)}`;
 }
-function render() {
-  renderTranscode();
-  $('breaks').innerHTML = `<h3>${esc(L.breaks)}</h3><p class="muted small">${esc(L.breaks_help)}</p>${breaksHtml('b', brModel)}`;
-  $('channels').innerHTML = model.map((m, ci) => {
-    const ch = m.raw;
-    const inp = (k, type = 'text') => `<div><label>${esc(L[k === 'audio_language' ? 'audio' : k])}</label><input data-act=prop data-c=${ci} data-k=${k} type=${type} value="${esc(Array.isArray(ch[k]) ? ch[k].join(', ') : ch[k] ?? '')}"></div>`;
-    const sel = (k, options) => `<div><label>${esc(L[k])}</label>${select(options, ch[k], `data-act=prop data-c=${ci} data-k=${k}`)}</div>`;
-    return `<div class=ch><div class=grid>${inp('number', 'number')}${inp('name')}${inp('group')}
-      ${sel('format', [['', L.default], ['auto', L.format_auto], ['16:9', '16:9'], ['4:3', '4:3']])}
-      ${sel('order', opt(['interleave', 'sequential', 'shuffle'], 'order_'))}
-      ${sel('resume', opt(['continuous', 'program_start', 'random'], 'resume_'))}
-      ${sel('osd', [['', L.default], ['true', L.yes], ['false', L.no]])}
-      ${sel('requests', [['', L.no], ['true', L.yes]])}
+const hue = n => ((Number(n) || 0) * 47) % 360;
+const colour = n => `hsl(${hue(n)},55%,35%)`;
+let sel = 'tc', stats = {};
+const openSecs = new Set(['basics', 'content']);
+function chName(ch) { return ch.name || (stats[ch.number] || {}).name || C.templates.channel_labels[ch.template] || L.no_name; }
+function chSub(m) {
+  const st = stats[m.raw.number];
+  if (st) return st.videos ? `${st.videos} ${L.videos} · ${st.hours} ${L.hours}` : L.empty;
+  return m.raw.group || '';
+}
+function renderSide() {
+  const item = (key, badge, title, sub, style) => `<button class="nav${String(sel) === String(key) ? ' active' : ''}" data-sel="${key}">` +
+    `<span class="badge${style ? '' : ' g'}" ${style ? `style="background:${style}"` : ''}>${esc(badge)}</span><span class=t>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
+  $('side').innerHTML = `<div class=side-h>${esc(L.side_global)}</div>` +
+    item('tc', '⚙', L.channel_transcode, L['mode_' + (tcModel.raw.default || 'auto')]) +
+    item('br', '‖', L.channel_breaks, '') +
+    `<div class=side-h>${esc(L.side_channels)}</div>` +
+    model.map((m, ci) => item(ci, m.raw.number ?? '?', chName(m.raw), chSub(m), colour(m.raw.number))).join('');
+}
+function section(key, title, sum, body) {
+  return `<details class=sec data-sec=${key} ${openSecs.has(key) ? 'open' : ''}><summary>${esc(title)}<span class=sum>${esc(sum || '')}</span></summary><div class=body>${body}</div></details>`;
+}
+function chead(ci) {
+  const ch = model[ci].raw;
+  return `<span class=badge style="background:${colour(ch.number)}">${esc(ch.number ?? '?')}</span><div><h2>${esc(chName(ch))}</h2><p class=muted>${esc(chSub(model[ci]))}</p></div>`;
+}
+function channelHtml(ci) {
+  const m = model[ci], ch = m.raw;
+  const inp = (k, type = 'text') => `<div><label>${esc(L[k === 'audio_language' ? 'audio' : k])}</label><input data-act=prop data-c=${ci} data-k=${k} type=${type} value="${esc(Array.isArray(ch[k]) ? ch[k].join(', ') : ch[k] ?? '')}"></div>`;
+  const sel_ = (k, options) => `<div><label>${esc(L[k])}</label>${select(options, ch[k], `data-act=prop data-c=${ci} data-k=${k}`)}</div>`;
+  const count = (label, n) => `${label}: ${n}`;
+  const brSum = {default: L.br_default, off: L.br_off, own: L.br_own}[m.br.mode];
+  const rotSum = [ch.no_repeat_hours ? `${ch.no_repeat_hours} h` : '', ch.max_in_a_row ? `max ${ch.max_in_a_row}` : '', m.weights.length ? count(L.weights, m.weights.length) : ''].filter(Boolean).join(' · ');
+  const tcSum = m.tc.raw.default ? L['mode_' + m.tc.raw.default] : L.sum_global;
+  return `<div class=chead id=chead>${chead(ci)}</div>` +
+    section('basics', L.sec_basics, [ch.group, ch.format].filter(Boolean).join(' · '), `<div class=grid>${inp('number', 'number')}${inp('name')}${inp('group')}
+      ${sel_('format', [['', L.default], ['auto', L.format_auto], ['16:9', '16:9'], ['4:3', '4:3']])}
+      ${sel_('order', opt(['interleave', 'sequential', 'shuffle'], 'order_'))}
+      ${sel_('resume', opt(['continuous', 'program_start', 'random'], 'resume_'))}
+      ${sel_('osd', [['', L.default], ['true', L.yes], ['false', L.no]])}
+      ${sel_('requests', [['', L.no], ['true', L.yes]])}
       ${inp('audio_language')}${inp('subtitles')}</div>
-      <p class="muted small">${esc(L.languages_hint)}</p>
-      <h3>${esc(L.include)}</h3><p class="muted small">${esc(L.include_help)}</p>${groupsHtml(`c${ci}.groups`, m.groups)}
-      <h3>${esc(L.exclude)}</h3><p class="muted small">${esc(L.exclude_help)}</p>${groupsHtml(`c${ci}.excludes`, m.excludes)}
-      <h3>${esc(L.channel_breaks)}</h3>
-      <div class="grid wide"><div><label>${esc(L.br_mode)}</label>${select([['default', L.br_default], ['off', L.br_off], ['own', L.br_own]], m.br.mode, `data-act=brmode data-c=${ci}`)}</div></div>
-      ${m.br.mode === 'own' ? breaksHtml(`c${ci}.br`, m.br) : ''}
-      <h3>${esc(L.rotation)}</h3><p class="muted small">${esc(L.rotation_help)}</p>
-      <div class=grid>${inp('no_repeat_hours', 'number')}${inp('max_in_a_row', 'number')}</div>
-      <h3>${esc(L.weights)}</h3><p class="muted small">${esc(L.weights_help)}</p>
-      ${m.weights.map((w, wi) => `<div class=block>` + w.conds.map((c, i) => (i ? `<div class=sep>${esc(L.and)}</div>` : '') + condRow(`c${ci}.weights.${wi}.conds`, c, i)).join('') +
-        `<button class=small data-act=addcond data-path="c${ci}.weights.${wi}.conds">+ ${esc(L.add_condition)}</button>
-        <div class=grid style="margin-top:6px"><div><label>${esc(L.weight)}</label><input type=number min=1 max=10 data-act=wprop data-c=${ci} data-i=${wi} value="${esc(w.weight)}"></div></div>
-        <p><button class="small x" data-act=delweight data-c=${ci} data-i=${wi}>${esc(L.remove)}</button></p></div>`).join('')}
-      <button class=small data-act=addweight data-c=${ci}>+ ${esc(L.add_weight)}</button>
-      <h3>${esc(L.channel_transcode)}</h3><p class="muted small">${esc(L.channel_transcode_help)}</p>
-      <div class="grid wide"><div><label>${esc(L.tc_default)}</label>${select(modeOpts(true), m.tc.raw.default, `data-act=tcprop data-path=c${ci}.tc data-k=default`)}</div>
-      <div><label>${esc(L.tc_profile)}</label>${select(profOpts(true), m.tc.raw.profile, `data-act=tcprop data-path=c${ci}.tc data-k=profile`)}</div></div>
-      ${warnFor(m.tc.raw.default)}${rulesHtml(`c${ci}.tc`, m.tc)}
-      <h3>${esc(L.blocks)}</h3><p class="muted small">${esc(L.blocks_help)}</p>
+      <p class="muted small">${esc(L.languages_hint)}</p>`) +
+    section('content', L.sec_content, `${count(L.sum_groups, m.groups.length)} · ${count(L.sum_excludes, m.excludes.length)}`,
+      `<h3>${esc(L.include)}</h3><p class="muted small">${esc(L.include_help)}</p>${groupsHtml(`c${ci}.groups`, m.groups)}
+      <h3>${esc(L.exclude)}</h3><p class="muted small">${esc(L.exclude_help)}</p>${groupsHtml(`c${ci}.excludes`, m.excludes)}`) +
+    section('blocks', L.blocks, m.blocks.map(b => `${b.start || ''}–${b.end || ''}`).join(', '), `<p class="muted small">${esc(L.blocks_help)}</p>
       ${m.blocks.map((b, bi) => `<div class=block><div class=grid>
           <div><label>${esc(L.block_name)}</label><input data-act=bprop data-c=${ci} data-b=${bi} data-k=name value="${esc(b.name ?? '')}"></div>
           <div><label>${esc(L.start)}</label><input data-act=bprop data-c=${ci} data-b=${bi} data-k=start type=time value="${esc(b.start ?? '')}"></div>
@@ -310,10 +366,42 @@ function render() {
           <div><label>${esc(L.order)}</label>${select(opt(['interleave', 'sequential', 'shuffle'], 'order_'), b.order, `data-act=bprop data-c=${ci} data-b=${bi} data-k=order`)}</div></div>
           <p class="muted small">${esc(L.block_same_content)}</p>${groupsHtml(`c${ci}.blocks.${bi}.groups`, b.groups)}
           <p><button class="small x" data-act=delblock data-c=${ci} data-b=${bi}>${esc(L.remove)}</button></p></div>`).join('')}
-      <button class=small data-act=addblock data-c=${ci}>+ ${esc(L.add_block)}</button>
-      <p style="text-align:right"><button class=x data-act=delchannel data-c=${ci}>${esc(L.remove)}</button></p></div>`;
-  }).join('');
+      <button class=small data-act=addblock data-c=${ci}>+ ${esc(L.add_block)}</button>`) +
+    section('breaks', L.channel_breaks, brSum, `<div class="grid wide"><div><label>${esc(L.br_mode)}</label>${select([['default', L.br_default], ['off', L.br_off], ['own', L.br_own]], m.br.mode, `data-act=brmode data-c=${ci}`)}</div></div>
+      ${m.br.mode === 'own' ? breaksHtml(`c${ci}.br`, m.br) : ''}`) +
+    section('rotation', L.sec_rotation, rotSum, `<h3>${esc(L.rotation)}</h3><p class="muted small">${esc(L.rotation_help)}</p>
+      <div class=grid>${inp('no_repeat_hours', 'number')}${inp('max_in_a_row', 'number')}</div>
+      <h3>${esc(L.weights)}</h3><p class="muted small">${esc(L.weights_help)}</p>
+      ${m.weights.map((w, wi) => `<div class=block>` + w.conds.map((c, i) => (i ? `<div class=sep>${esc(L.and)}</div>` : '') + condRow(`c${ci}.weights.${wi}.conds`, c, i)).join('') +
+        `<button class=small data-act=addcond data-path="c${ci}.weights.${wi}.conds">+ ${esc(L.add_condition)}</button>
+        <div class=grid style="margin-top:6px"><div><label>${esc(L.weight)}</label><input type=number min=1 max=10 data-act=wprop data-c=${ci} data-i=${wi} value="${esc(w.weight)}"></div></div>
+        <p><button class="small x" data-act=delweight data-c=${ci} data-i=${wi}>${esc(L.remove)}</button></p></div>`).join('')}
+      <button class=small data-act=addweight data-c=${ci}>+ ${esc(L.add_weight)}</button>`) +
+    section('transcode', L.channel_transcode, tcSum, `<p class="muted small">${esc(L.channel_transcode_help)}</p>
+      <div class="grid wide"><div><label>${esc(L.tc_default)}</label>${select(modeOpts(true), m.tc.raw.default, `data-act=tcprop data-path=c${ci}.tc data-k=default`)}</div>
+      <div><label>${esc(L.tc_profile)}</label>${select(profOpts(true), m.tc.raw.profile, `data-act=tcprop data-path=c${ci}.tc data-k=profile`)}</div></div>
+      ${warnFor(m.tc.raw.default)}${rulesHtml(`c${ci}.tc`, m.tc)}`) +
+    `<p style="text-align:right"><button class="x danger" data-act=delchannel data-c=${ci}>${esc(L.remove_channel)}</button></p>`;
 }
+function render() {
+  if (typeof sel === 'number' && !model[sel]) sel = model.length ? model.length - 1 : 'tc';
+  renderSide();
+  const p = $('panel');
+  if (sel === 'tc') p.innerHTML = `<div class=ch>${transcodeHtml()}</div>`;
+  else if (sel === 'br') p.innerHTML = `<div class=ch><h2 style="margin-top:0">${esc(L.breaks)}</h2><p class="muted small">${esc(L.breaks_help)}</p>${breaksHtml('b', brModel)}</div>`;
+  else p.innerHTML = channelHtml(sel);
+  if (!model.length) p.innerHTML += `<p class=muted>${esc(L.no_channels)}</p>`;
+}
+function choose(key) {
+  sel = key === 'tc' || key === 'br' ? key : Number(key);
+  render();
+  if (matchMedia('(max-width:760px)').matches) $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
+  const a = document.querySelector('#side .nav.active'); if (a) a.scrollIntoView({block: 'nearest', inline: 'nearest'});
+}
+document.addEventListener('toggle', ev => {
+  const k = ev.target.dataset && ev.target.dataset.sec; if (!k) return;
+  if (ev.target.open) openSecs.add(k); else openSecs.delete(k);
+}, true);
 function resolve(path) {  // "c0.groups.1" -> array of conditions / groups; "g..." = global transcode
   const parts = path.split('.');
   let obj = parts[0] === 'g' ? tcModel : parts[0] === 'b' ? brModel : model[Number(parts[0].slice(1))];
@@ -323,7 +411,10 @@ function resolve(path) {  // "c0.groups.1" -> array of conditions / groups; "g..
 function timeVal(v) { return v ? v.slice(0, 5) : ''; }
 document.addEventListener('input', ev => handle(ev, false));
 document.addEventListener('change', ev => handle(ev, false));
-document.addEventListener('click', ev => { if (ev.target.dataset.act) handle(ev, true); });
+document.addEventListener('click', ev => {
+  if (ev.target.dataset.act) { handle(ev, true); return; }
+  const nav = ev.target.closest('[data-sel]'); if (nav) choose(nav.dataset.sel);
+});
 function handle(ev, click) {
   const d = ev.target.dataset, act = d.act;
   if (!act || (click && ev.target.tagName !== 'BUTTON')) return;
@@ -335,6 +426,7 @@ function handle(ev, click) {
     else if (d.k === 'osd' || d.k === 'requests') ch[d.k] = val === 'true';
     else if (d.k === 'audio_language' || d.k === 'subtitles') { const v = val.split(',').map(s => s.trim()).filter(Boolean); ch[d.k] = v.length === 1 ? v[0] : v; }
     else ch[d.k] = val;
+    if (['number', 'name', 'group'].includes(d.k)) { renderSide(); $('chead').innerHTML = chead(Number(d.c)); }
     return;
   }
   if (act === 'bprop') { const b = model[d.c].blocks[d.b]; if (val === '') delete b[d.k]; else b[d.k] = d.k === 'start' || d.k === 'end' ? timeVal(val) : val; return; }
@@ -375,7 +467,7 @@ function handle(ev, click) {
   if (act === 'delgroup') resolve(d.path).splice(Number(d.i), 1);
   if (act === 'addblock') model[d.c].blocks.push({name: '', start: '06:00', end: '09:00', groups: []});
   if (act === 'delblock') model[d.c].blocks.splice(Number(d.b), 1);
-  if (act === 'delchannel') model.splice(Number(d.c), 1);
+  if (act === 'delchannel') { model.splice(Number(d.c), 1); sel = model.length ? Math.max(0, Number(d.c) - 1) : 'tc'; }
   render();
 }
 const T = C.templates;
@@ -387,12 +479,12 @@ $('from-template').onchange = ev => {
   const ch = {number: n, ...JSON.parse(JSON.stringify(T.channels[key]))};
   if (typeof ch.breaks === 'string') ch.breaks = JSON.parse(JSON.stringify(T.breaks[ch.breaks]));
   const old = data.channels; data.channels = [ch]; const before = model; fromDataChannels(); model = before.concat(model); data.channels = old;
-  ev.target.value = ''; render();
+  ev.target.value = ''; sel = model.length - 1; render();
 };
 $('add-channel').onclick = () => {
   const n = Math.max(0, ...model.map(m => Number(m.raw.number) || 0)) + 1;
   model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), br: brFrom(null), weights: [], groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
-  render();
+  sel = model.length - 1; render();
 };
 
 // ---- sync between form and YAML ------------------------------------------------
@@ -413,17 +505,20 @@ async function setMode(m) {
   mode = m;
   $('form-view').hidden = m !== 'form'; $('yaml-view').hidden = m !== 'yaml';
   $('tab-form').classList.toggle('active', m === 'form'); $('tab-yaml').classList.toggle('active', m === 'yaml');
+  if (m === 'form') render();
 }
 $('tab-form').onclick = () => setMode('form');
 $('tab-yaml').onclick = () => setMode('yaml');
 
 function show(d) {
   if (!d.ok) { msg(`<span class=error>${esc(d.error || d.detail)}</span>`); $('out').innerHTML = ''; return; }
-  $('out').innerHTML = d.channels.map(c => `<div class=card><b>${c.number} · ${esc(c.name)}</b> <span class=muted>` +
+  stats = Object.fromEntries(d.channels.map(c => [c.number, c]));
+  $('out').innerHTML = d.channels.map(c => `<div class=card style="border-left-color:${colour(c.number)}" data-sel="${model.findIndex(m => m.raw.number === c.number)}"><b>${c.number} · ${esc(c.name)}</b> <span class=muted>` +
     (c.videos ? `${c.videos} ${esc(L.videos)}, ${c.hours} ${esc(L.hours)} · ${esc(c.format)}` : esc(L.empty)) +
     `</span><div class=muted>${c.sample.map(esc).join(' · ')}</div>` +
     (c.transcode ? `<div class=muted>${c.transcode.transcode} ${esc(L.transcoded)} · ${c.transcode.copy} ${esc(L.passed_through)}</div>` : '') +
     (c.blocks || []).map(b => `<div class=muted>▸ ${esc(b.time)} ${esc(b.name || '')}: ${b.videos} ${esc(L.videos)}</div>`).join('') + '</div>').join('');
+  if (mode === 'form') render();
 }
 async function send(method, url) {
   msg('…');
@@ -431,10 +526,10 @@ async function send(method, url) {
   const r = await fetch(url, {method, headers: {'Content-Type': 'text/plain'}, body: $('cfg').value});
   const d = await r.json();
   if (r.status === 422) { show({ok: false, error: d.detail}); return; }
-  show(d); msg(method === 'PUT' ? `<span class=ok>${esc(L.saved)}</span>` : '');
+  show(d); if (d.ok) msg(method === 'PUT' ? `<span class=ok>${esc(L.saved)}</span>` : '');
 }
 $('preview').onclick = () => send('POST', '/api/channels/preview');
 $('save').onclick = () => send('PUT', '/api/channels/config');
-fetch('/api/channels/config').then(r => r.json()).then(async d => { $('cfg').value = d.text; await yamlToForm(); });
+fetch('/api/channels/config').then(r => r.json()).then(async d => { $('cfg').value = d.text; if (await yamlToForm()) { sel = model.length ? 0 : 'tc'; render(); } });
 </script>
 </main></body></html>"""

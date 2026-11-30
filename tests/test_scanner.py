@@ -102,6 +102,8 @@ def test_logs_status_and_channel_editor(tmp_path):
         assert (tmp_path / "data/channels.yaml").read_text() == good
         assert [c["name"] for c in client.get("/api/channels").json()["channels"]] == ["Films"]
         assert "Films" in client.get("/").text and client.get("/channels/edit").status_code == 200
+        page = client.get("/channels/edit").text
+        assert "id=side" in page and "sec_basics" in page and "* 47) % 360" in page
 
 
 @needs_ffmpeg
