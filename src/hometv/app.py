@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from . import __version__, channels as channels_mod, db, logbuffer, transcode
 from .channels import Channel, ConfigError
 from .config import Settings
+from .address import AddressBook, is_loopback
 from .editor import render_editor
 from .guide import guide_data, render_guide, window_start
 from .i18n import Translator
@@ -93,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     streams = StreamManager(profile, settings.ffmpeg)
     logs = logbuffer.install()
+    addresses = AddressBook(settings.data_dir, settings.base_url)
     state = {"last_scan": None, "scanning": 0}
 
     try:
@@ -138,7 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="HomeTV", version=__version__, lifespan=lifespan)
 
     def base_url(request: Request) -> str:
-        return settings.base_url or str(request.base_url).rstrip("/")
+        return addresses.resolve(request.headers, str(request.base_url))[0]
 
     def channel_or_404(number: int) -> tuple[Channel, Schedule]:
         lineup = registry.lineup()
@@ -348,10 +350,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # --- web pages ----------------------------------------------------------
 
+    @app.get("/api/address")
+    def get_address(request: Request) -> dict:
+        url, source = addresses.resolve(request.headers, str(request.base_url))
+        return {"base_url": url, "source": source, "loopback": is_loopback(url), "saved": addresses.saved}
+
+    @app.put("/api/address")
+    def put_address(request: Request, body: dict = Body(...)) -> dict:
+        try:
+            addresses.save(str(body.get("base_url") or ""))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return get_address(request)
+
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, log_level: str = Query("INFO", alias="log")) -> str:
-        return render_index(registry.lineup(), db.stats(conn), base_url(request), settings, t,
-                            status(), logs.tail(60, log_level), log_level.upper())
+        url, source = addresses.resolve(request.headers, str(request.base_url))
+        return render_index(registry.lineup(), db.stats(conn), url, settings, t,
+                            status(), logs.tail(60, log_level), log_level.upper(), address_source=source)
 
     @app.get("/guide", response_class=HTMLResponse)
     def guide_page(offset: float = Query(0, ge=-48, le=168), hours: float = Query(6, ge=1, le=24)) -> str:
@@ -391,7 +407,8 @@ textarea{width:100%;min-height:420px;box-sizing:border-box;font:13px/1.5 ui-mono
 
 
 def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: Translator,
-                 status: dict | None = None, log_lines: list[dict] | None = None, log_level: str = "INFO") -> str:
+                 status: dict | None = None, log_lines: list[dict] | None = None, log_level: str = "INFO",
+                 address_source: str = "request") -> str:
     e = html.escape
     now = time.time()
     rows = []
@@ -444,6 +461,16 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
         f"<ul>{active_html}</ul>"
         if status else ""
     )
+    warn = is_loopback(base) and address_source != "env"
+    address_html = (
+        (f"<p class=error>{e(t('ui.address.loopback'))}</p>" if warn else "")
+        + f"<form class=row onsubmit=\"fetch('/api/address',{{method:'PUT',headers:{{'Content-Type':'application/json'}},"
+        f"body:JSON.stringify({{base_url:this.u.value}})}}).then(r=>r.ok?location.reload():r.json().then(d=>alert(d.detail)));return false\">"
+        f"<label for=u>{e(t('ui.address.label'))}</label>"
+        f"<input id=u name=u size=34 value='{e(base)}' {'disabled' if address_source == 'env' else ''}>"
+        + (f"<button>{e(t('ui.address.save'))}</button>" if address_source != "env" else "")
+        + f"<span class=muted>{e(t('ui.address.source_' + address_source))}</span></form>"
+    )
     log_html = "\n".join(
         f"<span class='lvl-{e(r['level'])}'>{e(logbuffer.format_time(r['time']))} {e(r['level']):<7} {e(r['message'])}</span>"
         for r in reversed(log_lines or [])
@@ -454,6 +481,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 {STYLE}</head><body><main>
 <h1>📺 {e(t('ui.title'))}</h1><div class=muted>{e(t('ui.subtitle'))}</div>
 <h2>{e(t('ui.setup'))}</h2>
+{address_html}
 <p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code></p>
 <p class=links><a href="/epg.xml">{e(t('ui.guide'))}</a> <code>{e(base)}/epg.xml</code></p>
 <p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a></p>

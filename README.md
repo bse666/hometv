@@ -37,6 +37,10 @@ TrueNAS SCALE 24.10 ("Electric Eel") or newer: *Apps → Discover Apps → ⋮ �
 
 ## Web page
 
+### Playlist address
+
+The playlist and the guide contain full links (`http://<address>/stream/1.ts`), so they must use an address your players can reach, never `localhost`. HomeTV takes, in this order: `HOMETV_BASE_URL`, the address saved under **Address for players** on the web page, the address a reverse proxy passes on (`X-Forwarded-Host`/`-Proto`/`-Prefix`), and otherwise the address you opened the page with. If that is `localhost`, the page shows a warning: enter the NAS address there once (e.g. `http://192.168.1.10:8410`) and players pick it up with the next playlist refresh.
+
 `http://<host>:8410` shows every channel with what is on now and next, the player URLs, library statistics, which encoder is in use, which channels are being watched, and the most recent log lines ("Problems only" filters warnings and errors). **TV guide** (`/guide`) shows all channels on a time line with what runs now and next; click a program for its description and poster. **Edit channels** opens an editor for `channels.yaml` with a live preview of which videos each channel gets; saving applies the channels immediately. There is no login, so only expose the port inside your home network.
 
 ## Subtitles, audio tracks and on-screen channel info
@@ -240,7 +244,7 @@ To add a language, copy [`src/hometv/locales/en.json`](src/hometv/locales/en.jso
 | `HOMETV_DATA_DIR` | `/data` | database, `channels.yaml` |
 | `HOMETV_PORT` | `8410` | HTTP port |
 | `HOMETV_LANGUAGE` | `en` | `en`, `de`, or any added locale |
-| `HOMETV_BASE_URL` | *(from request)* | public address used in the playlist, e.g. `http://nas.local:8410` |
+| `HOMETV_BASE_URL` | *(automatic)* | address players use in the playlist and guide, e.g. `http://192.168.1.10:8410` (see below) |
 | `HOMETV_SCAN_INTERVAL_MINUTES` | `60` | automatic rescans, `0` = only at start |
 | `HOMETV_SCAN_WORKERS` | `4` | parallel ffprobe calls |
 | `HOMETV_EPG_HOURS` | `48` | how far the program guide looks ahead |
