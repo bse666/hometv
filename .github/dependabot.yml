@@ -1,0 +1,41 @@
+# Weekly dependency updates. Patch and minor updates that pass CI are merged
+# automatically by .github/workflows/dependabot-automerge.yml; major updates
+# stay open for review.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "02:00"
+      timezone: Europe/Berlin
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "02:00"
+      timezone: Europe/Berlin
+    ignore:
+      # Stay on the current Python line; a move to the next Python release
+      # is a deliberate change, not a security update.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "02:00"
+      timezone: Europe/Berlin
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]

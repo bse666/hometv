@@ -1,0 +1,78 @@
+name: Security
+
+# Weekly security checks. Findings appear under the repository's
+# Security > Code scanning tab; a failed run is mailed by GitHub.
+on:
+  schedule:
+    # Monday 04:00 UTC, one hour after the weekly image rebuild in CI.
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - pyproject.toml
+      - Dockerfile
+      - .github/workflows/security.yml
+
+permissions:
+  contents: read
+
+jobs:
+  python-deps:
+    name: Python dependencies (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Resolve dependencies
+        run: |
+          python -m venv /tmp/app
+          /tmp/app/bin/pip install --quiet .
+          /tmp/app/bin/pip freeze --exclude-editable | grep -v '^hometv' > /tmp/requirements.txt
+          cat /tmp/requirements.txt
+      - name: Audit
+        run: |
+          pip install --quiet pip-audit
+          pip-audit --requirement /tmp/requirements.txt --no-deps --disable-pip --desc on
+
+  image:
+    name: Container image (Grype)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan ghcr.io image
+        id: scan
+        uses: anchore/scan-action@v6
+        with:
+          image: ghcr.io/${{ github.repository }}:latest
+          only-fixed: true
+          severity-cutoff: critical
+          fail-build: true
+          output-format: sarif
+      - name: Upload results
+        if: always() && steps.scan.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: image
+
+  codeql:
+    name: Code (CodeQL)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: python
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: python

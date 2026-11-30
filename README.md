@@ -366,6 +366,10 @@ hometv --media ~/Videos --data ./data serve
 pytest
 ```
 
+## Security updates
+
+Dependencies and the image are checked and updated weekly; see [docs/SECURITY.md](docs/SECURITY.md).
+
 ## Roadmap
 
 See [docs/ROADMAP.md](docs/ROADMAP.md).
