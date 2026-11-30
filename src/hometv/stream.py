@@ -8,6 +8,10 @@ continued across videos with ``-output_ts_offset``.
 
 One encoder per channel is shared by all viewers of that channel and
 stops shortly after the last viewer leaves.
+
+Videos can also be passed through ("copy", see :mod:`hometv.transcode`):
+the original video track is remuxed without re-encoding, which saves a
+lot of CPU for 4K sources at the cost of the normalisation above.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from pathlib import Path
 
 from .channels import Channel, Item
 from .schedule import Schedule, Slot
+from .transcode import Decision, decide
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +52,8 @@ class OutputProfile:
     osd_seconds: float = 5.0  # channel number/name overlay; 0 = off
     hwaccel: str = "none"  # none | vaapi | vaapi-lp | qsv (auto is resolved before use)
     hw_device: str = "/dev/dri/renderD128"
+    transcode: str = "auto"  # default mode: auto | transcode | copy
+    copy_above_height: int = 1080  # auto passes through videos taller than this
 
     def size(self, fmt: str) -> tuple[int, int]:
         w = self.height * (4 if fmt == "4:3" else 16) // (3 if fmt == "4:3" else 9)
@@ -193,8 +200,11 @@ def video_filter(
     in_range = "full" if item.color_range == "pc" else "tv"
     if item.hdr and tonemap:
         # HDR -> linear light -> BT.709 primaries -> tone map -> SDR BT.709.
+        # Tone mapping works on 32-bit float RGB, so shrink big (4K) sources
+        # to the output size first: that alone makes it several times faster.
+        shrink = f"w={w}:h={h}:f=bilinear:" if item.height > h or item.width > w else ""
         chain += [
-            "zscale=t=linear:npl=100",
+            f"zscale={shrink}t=linear:npl=100",
             "format=gbrpf32le",
             "zscale=p=bt709",
             "tonemap=tonemap=hable:desat=0",
@@ -276,13 +286,22 @@ def ffmpeg_command(
     tonemap: bool = True,
     workdir: str | None = None,
     show_osd: bool = False,
+    decision: Decision | None = None,
 ) -> list[str]:
     """Build the ffmpeg call for one scheduled video.
 
     ``workdir`` is a private temp folder: subtitle files and the OSD text
     are linked/written there so arbitrary file names never need escaping
     inside the filter graph.
+
+    ``decision`` says whether to transcode (optionally with a profile) or
+    pass the video through; without one the video is transcoded.
     """
+    if decision is not None and decision.mode == "copy":
+        return copy_command(item, channel=channel, offset=offset, length=length, ts_offset=ts_offset,
+                            profile=profile, ffmpeg=ffmpeg, burst=burst)
+    if decision is not None and decision.profile is not None:
+        profile = decision.profile.apply(profile)
     frame_w, frame_h = profile.size(channel.format)
     gop = profile.fps * 2
     audio_langs = channel.audio_languages or profile.audio_languages
@@ -325,7 +344,11 @@ def ffmpeg_command(
             "-map", f"0:{audio}" if audio is not None else "1:a:0"]
     cmd += _video_encoder_args(profile, gop)
     cmd += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
-    cmd += [
+    return cmd + _audio_and_mux_args(channel, profile, ts_offset)
+
+
+def _audio_and_mux_args(channel: Channel, profile: OutputProfile, ts_offset: float) -> list[str]:
+    return [
         "-af", "aresample=48000:async=1:first_pts=0",
         "-c:a", "aac", "-b:a", f"{profile.audio_kbps}k", "-ar", "48000", "-ac", "2",
         "-output_ts_offset", f"{ts_offset:.3f}",
@@ -333,7 +356,31 @@ def ffmpeg_command(
         "-metadata", f"service_name={channel.name}", "-metadata", "service_provider=HomeTV",
         "pipe:1",
     ]
-    return cmd
+
+
+def copy_command(
+    item: Item, *, channel: Channel, offset: float, length: float, ts_offset: float,
+    profile: OutputProfile, ffmpeg: str = "ffmpeg", burst: float = 0.0,
+) -> list[str]:
+    """Pass the video track through unchanged; only audio is converted.
+
+    Nothing is scaled, colour-converted, overlaid or burnt in. Seeking
+    snaps to the keyframe before ``offset``.
+    """
+    audio = pick_audio(item, channel.audio_languages or profile.audio_languages)
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt",
+           "-readrate", "1"]
+    if burst > 0:
+        cmd += ["-readrate_initial_burst", f"{burst:g}"]
+    if offset > 0.5:
+        cmd += ["-ss", f"{offset:.3f}"]
+    cmd += ["-i", item.path]
+    if audio is None:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    # 0:V = video streams that are not cover art.
+    cmd += ["-t", f"{length:.3f}", "-map", "0:V:0", "-map", f"0:{audio}" if audio is not None else "1:a:0",
+            "-c:v", "copy"]
+    return cmd + _audio_and_mux_args(channel, profile, ts_offset)
 
 
 class ChannelStream:
@@ -350,6 +397,7 @@ class ChannelStream:
         self.viewers: set[asyncio.Queue] = set()
         self.task: asyncio.Task | None = None
         self.current: Slot | None = None
+        self.current_decision: Decision | None = None
         self.last_error: str | None = None
         self._proc: asyncio.subprocess.Process | None = None
         self.tonemap = has_filter(ffmpeg, "zscale") and has_filter(ffmpeg, "tonemap")
@@ -438,17 +486,26 @@ class ChannelStream:
                 if length < 0.5:
                     continue
                 self.current = slot
-                log.info("channel %s: playing %s from %.0fs", self.channel.number, slot.item.relpath, offset)
+                decision = decide(slot.item, getattr(self.channel, "transcode", None),
+                                  default_mode=self.profile.transcode, copy_above_height=self.profile.copy_above_height)
+                log.info("channel %s: playing %s from %.0fs (%s, %s)", self.channel.number, slot.item.relpath,
+                         offset, decision.label, decision.reason)
                 while True:
+                    self.current_decision = decision
                     cmd = ffmpeg_command(
                         slot.item, channel=self.channel, offset=offset, length=length, ts_offset=ts_offset,
                         profile=self.profile, ffmpeg=self.ffmpeg, burst=3.0 if first else 0.0,
-                        tonemap=self.tonemap, workdir=workdir, show_osd=True,
+                        tonemap=self.tonemap, workdir=workdir, show_osd=True, decision=decision,
                     )
                     started = time.monotonic()
                     stopped, rc, err = await self._play(cmd)
                     if stopped:
                         return
+                    if rc != 0 and decision.mode == "copy" and time.monotonic() - started < 5:
+                        log.warning("channel %s: passthrough failed for %s (%s), transcoding instead",
+                                    self.channel.number, slot.item.relpath, err[-300:])
+                        decision = Decision("transcode", None, "passthrough failed")
+                        continue
                     if rc != 0 and self.profile.hwaccel != "none" and time.monotonic() - started < 5:
                         log.warning("channel %s: hardware encoding failed (%s), switching to CPU",
                                     self.channel.number, err[-300:])
@@ -471,6 +528,7 @@ class ChannelStream:
             await self._kill()
             shutil.rmtree(workdir, ignore_errors=True)
             self.current = None
+            self.current_decision = None
             self._broadcast(None)
             self.viewers.clear()
             log.info("channel %s: encoder stopped", self.channel.number)

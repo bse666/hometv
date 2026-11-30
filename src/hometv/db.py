@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS media (
     poster          TEXT,
     rating          REAL,
     sidecar_sig     TEXT,
+    bitrate_kbps    INTEGER,
     error           TEXT,
     scanned_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -58,7 +59,7 @@ COLUMNS = [
     "series", "season", "episode", "year", "duration", "width", "height",
     "display_aspect", "aspect", "video_codec", "fps", "color_primaries",
     "color_transfer", "color_space", "color_range", "color_standard", "hdr",
-    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "nfo_tags", "poster", "rating", "sidecar_sig", "error",
+    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "nfo_tags", "poster", "rating", "sidecar_sig", "bitrate_kbps", "error",
 ]
 
 # Columns added after the first release: name -> SQL type.
@@ -72,6 +73,7 @@ _MIGRATIONS = {
     "poster": "TEXT",
     "rating": "REAL",
     "sidecar_sig": "TEXT",
+    "bitrate_kbps": "INTEGER",
 }
 
 
@@ -201,5 +203,6 @@ def stats(conn: sqlite3.Connection) -> dict:
         "by_aspect": group("aspect"),
         "by_category": group("category"),
         "by_color_standard": group("color_standard"),
+        "by_video_codec": group("video_codec"),
         "hdr": conn.execute("SELECT COUNT(*) FROM media WHERE hdr = 1 AND error IS NULL").fetchone()[0],
     }

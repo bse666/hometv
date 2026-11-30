@@ -53,6 +53,8 @@ class VideoInfo:
     audio_streams: list = None  # type: ignore[assignment]
     # Embedded subtitles: [{"index": 3, "position": 0, "language": "ger", "codec": "subrip", "forced": False}]
     subtitle_streams: list = None  # type: ignore[assignment]
+    # Overall bitrate in kbit/s (container level), None when unknown.
+    bitrate_kbps: int | None = None
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -122,6 +124,13 @@ def parse_ffprobe(data: dict) -> VideoInfo:
     primaries = _clean(v.get("color_primaries"))
     transfer = _clean(v.get("color_transfer"))
     matrix = _clean(v.get("color_space"))
+    bitrate = None
+    for candidate in (data.get("format", {}).get("bit_rate"), v.get("bit_rate")):
+        try:
+            bitrate = int(int(candidate) / 1000)
+            break
+        except (TypeError, ValueError):
+            continue
     return VideoInfo(
         duration=duration,
         width=width,
@@ -159,6 +168,7 @@ def parse_ffprobe(data: dict) -> VideoInfo:
             for pos, st in enumerate(x for x in data.get("streams", []) if x.get("codec_type") == "subtitle")
             if "index" in st
         ],
+        bitrate_kbps=bitrate or None,
     )
 
 

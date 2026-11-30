@@ -13,7 +13,7 @@ import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
-from . import __version__, channels as channels_mod, db, logbuffer
+from . import __version__, channels as channels_mod, db, logbuffer, transcode
 from .channels import Channel, ConfigError
 from .config import Settings
 from .editor import render_editor
@@ -51,6 +51,12 @@ class Registry:
         except OSError:
             return None
 
+    def _config_text(self) -> str | None:
+        try:
+            return self.settings.channels_file.read_text(encoding="utf-8")
+        except OSError:
+            return None
+
     def lineup(self) -> Lineup:
         key = (self.library_version, self._config_mtime())
         if key != self._key:
@@ -59,6 +65,7 @@ class Registry:
             try:
                 specs, source = channels_mod.load_specs(self.settings.channels_file, media, self.t)
                 chans = channels_mod.build(specs, media)
+                transcode.attach(chans, self._config_text() if source == "file" else None)
                 self._lineup = Lineup(chans, {c.number: make_schedule(c) for c in chans}, source)
                 log.info("lineup: %d channels (%s)", len(chans), source)
             except ConfigError as exc:
@@ -80,6 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         audio_kbps=settings.audio_bitrate_kbps, audio_languages=audio_langs, threads=settings.encoder_threads,
         subtitle_languages=channels_mod._languages(settings.subtitle_languages, "HOMETV_SUBTITLE_LANGUAGES"),
         osd_seconds=settings.osd_seconds, hwaccel="none", hw_device=settings.hw_device,
+        transcode=settings.transcode if settings.transcode in transcode.MODES else "auto",
+        copy_above_height=settings.auto_copy_above_height,
     )
     streams = StreamManager(profile, settings.ffmpeg)
     logs = logbuffer.install()
@@ -253,8 +262,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else f"h264_{streams.profile.hwaccel.split('-')[0]} (GPU{', low power' if streams.profile.hwaccel.endswith('-lp') else ''})",
             "hdr_tonemapping": has_filter(settings.ffmpeg, "zscale") and has_filter(settings.ffmpeg, "tonemap"),
             "language": t.lang,
+            "transcode_default": streams.profile.transcode,
+            "copy_above_height": streams.profile.copy_above_height,
             "active_channels": [
                 {"number": n, "viewers": len(cs.viewers), "playing": cs.current.item.relpath if cs.current else None,
+                 "mode": cs.current_decision.label if cs.current_decision else None,
+                 "mode_reason": cs.current_decision.reason if cs.current_decision else None,
                  "last_error": cs.last_error}
                 for n, cs in sorted(streams.streams.items()) if cs.running
             ],
@@ -275,16 +288,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"ok": False, "error": str(exc), "channels": []}
         media = db.list_media(conn)
         chans = channels_mod.build(specs, media)
+        try:
+            tc = transcode.attach(chans, text)
+        except ConfigError as exc:
+            return {"ok": False, "error": str(exc), "channels": []}
         built = {c.number for c in chans}
         out = [{
             "number": c.number, "name": c.name, "format": c.format, "videos": len(c.items),
             "hours": round(sum(i.duration for i in c.items) / 3600, 1),
             "sample": [i.display_title for i in c.items[:8]],
             "blocks": [{"name": b.name, "time": b.label, "videos": len(b.items)} for b in c.blocks],
+            "transcode": transcode.summary(c, default_mode=streams.profile.transcode,
+                                           copy_above_height=streams.profile.copy_above_height),
         } for c in chans]
         empty = [{"number": sp.number, "name": sp.name, "videos": 0, "hours": 0, "sample": []}
                  for sp in specs if sp.number not in built]
-        return {"ok": True, "error": None, "channels": sorted(out + empty, key=lambda c: c["number"])}
+        return {"ok": True, "error": None, "channels": sorted(out + empty, key=lambda c: c["number"]),
+                "profiles": sorted(tc.profiles)}
 
     @app.get("/api/channels/config")
     def get_config() -> dict:
@@ -398,12 +418,16 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
     active = status.get("active_channels") or []
     active_html = "".join(
         f"<li>{c['number']}: {e(c['playing'] or '')} · {e(t('ui.viewers', count=c['viewers']))}"
+        + (f" · <span class=muted>{e(t('ui.mode_' + c['mode'].split(':')[0]))}"
+           f"{e(' (' + c['mode'].split(':', 1)[1] + ')') if ':' in c['mode'] else ''}</span>" if c.get("mode") else "")
         + (f" <span class=error>{e(c['last_error'])}</span>" if c.get("last_error") else "") + "</li>"
         for c in active
     ) or f"<li class=muted>{e(t('ui.no_active'))}</li>"
     status_html = (
         f"<h2>{e(t('ui.status'))}</h2><p>{e(t('ui.encoder'))}: <b>{e(status.get('encoder', ''))}</b> · "
-        f"{e(t('ui.hdr'))}: {'✓' if status.get('hdr_tonemapping') else '✗'}</p><ul>{active_html}</ul>"
+        f"{e(t('ui.hdr'))}: {'✓' if status.get('hdr_tonemapping') else '✗'} · "
+        f"{e(t('ui.transcode_default'))}: <b>{e(t('ui.mode_' + status.get('transcode_default', 'auto')))}</b></p>"
+        f"<ul>{active_html}</ul>"
         if status else ""
     )
     log_html = "\n".join(
