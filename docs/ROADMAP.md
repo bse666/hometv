@@ -4,15 +4,16 @@ Ideas that are agreed but not built yet. Roughly in priority order within each s
 
 ## Channels
 
-- **Channel templates.** One-click starting points in the editor, e.g. "Saturday morning cartoons", "80s movies", "Sitcom marathon", "Late-night horror", that fill in rules, order and time blocks.
-- **Repeat protection and weighting.** Avoid showing the same video again within N hours/days on a channel (and optionally across channels); give some series or genres more air time than others (`weight: 2`); limit how many episodes of one series run back to back.
+- **Repeat protection across channels.** Avoid the same video on two channels at the same time or within N hours.
 - **Smarter block edges.** Optionally let a running program finish before a time block starts (instead of cutting it), with the block starting late or a filler covering the gap.
+- **Pre-transcoding.** Convert expensive sources (4K, HDR, exotic codecs) ahead of time in the background into a cache, so playback needs no live re-encoding and no passthrough compromises.
+- **Requests from the player.** Order a video from the IPTV client itself (e.g. a "request" channel that lists choices), not only from the web page.
 - **Per-weekday blocks.** Time blocks that only apply on certain days (`days: [sat, sun]`).
 
 ## Presentation in the player
 
 - **Channel order, numbers, logos and groups.** Drag-and-drop ordering and renumbering in the web page, custom logo upload per channel (instead of the generated tile), and player groups (`group-title`) managed from the editor.
-- **Fillers and bumpers between programs.** Short clips ("We'll be right back", channel idents, old commercials from a folder) played between programs or to fill gaps up to the next full or half hour, optionally with an "Up next" card.
+- **"Up next" card.** A generated still or short clip between programs announcing the next one, as an additional break element.
 
 ## Platform
 

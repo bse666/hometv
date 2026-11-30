@@ -400,6 +400,7 @@ class ChannelStream:
         self.current_decision: Decision | None = None
         self.last_error: str | None = None
         self._proc: asyncio.subprocess.Process | None = None
+        self._reschedule = False
         self.tonemap = has_filter(ffmpeg, "zscale") and has_filter(ffmpeg, "tonemap")
         if not self.tonemap:
             log.warning("ffmpeg lacks zscale/tonemap; HDR videos will look washed out")
@@ -473,54 +474,74 @@ class ChannelStream:
                 picked = now - random.uniform(0, span)
                 shift = now - picked
                 slots = (Slot(s.item, s.start + shift, s.end + shift, s.skip) for s in self.schedule.iter_from(picked))
-            for slot in slots:
-                if first and resume == "program_start":
-                    offset = slot.skip  # from the top of the program (or where its time block began)
-                    length = slot.end - slot.start
-                elif first:
-                    offset = slot.offset(now)
-                    length = slot.end - max(now, slot.start)
-                else:
-                    offset = slot.skip
-                    length = slot.end - slot.start
-                if length < 0.5:
-                    continue
-                self.current = slot
-                decision = decide(slot.item, getattr(self.channel, "transcode", None),
-                                  default_mode=self.profile.transcode, copy_above_height=self.profile.copy_above_height)
-                log.info("channel %s: playing %s from %.0fs (%s, %s)", self.channel.number, slot.item.relpath,
-                         offset, decision.label, decision.reason)
-                while True:
-                    self.current_decision = decision
-                    cmd = ffmpeg_command(
-                        slot.item, channel=self.channel, offset=offset, length=length, ts_offset=ts_offset,
-                        profile=self.profile, ffmpeg=self.ffmpeg, burst=3.0 if first else 0.0,
-                        tonemap=self.tonemap, workdir=workdir, decision=decision,
-                        show_osd=getattr(slot.item, "kind", "program") == "program",
-                    )
-                    started = time.monotonic()
-                    stopped, rc, err = await self._play(cmd)
-                    if stopped:
-                        return
-                    if rc != 0 and decision.mode == "copy" and time.monotonic() - started < 5:
-                        log.warning("channel %s: passthrough failed for %s (%s), transcoding instead",
-                                    self.channel.number, slot.item.relpath, err[-300:])
-                        decision = Decision("transcode", None, "passthrough failed")
+            burst = 3.0
+            while True:
+                restarted = False
+                for slot in slots:
+                    if first and resume == "program_start":
+                        offset = slot.skip  # from the top of the program (or where its time block began)
+                        length = slot.end - slot.start
+                    elif first:
+                        offset = slot.offset(now)
+                        length = slot.end - max(now, slot.start)
+                    else:
+                        offset = slot.skip
+                        length = slot.end - slot.start
+                    if length < 0.5:
                         continue
-                    if rc != 0 and self.profile.hwaccel != "none" and time.monotonic() - started < 5:
-                        log.warning("channel %s: hardware encoding failed (%s), switching to CPU",
-                                    self.channel.number, err[-300:])
-                        self.profile = replace(self.profile, hwaccel="none")
-                        continue
+                    self.current = slot
+                    decision = decide(slot.item, getattr(self.channel, "transcode", None),
+                                      default_mode=self.profile.transcode,
+                                      copy_above_height=self.profile.copy_above_height)
+                    log.info("channel %s: playing %s from %.0fs (%s, %s)", self.channel.number, slot.item.relpath,
+                             offset, decision.label, decision.reason)
+                    while True:
+                        self.current_decision = decision
+                        cmd = ffmpeg_command(
+                            slot.item, channel=self.channel, offset=offset, length=length, ts_offset=ts_offset,
+                            profile=self.profile, ffmpeg=self.ffmpeg, burst=burst if first else 0.0,
+                            tonemap=self.tonemap, workdir=workdir, decision=decision,
+                            show_osd=getattr(slot.item, "kind", "program") == "program",
+                        )
+                        started = time.monotonic()
+                        stopped, rc, err = await self._play(cmd)
+                        if stopped:
+                            return
+                        if self._reschedule:
+                            # The schedule changed under us (e.g. a request): continue from now.
+                            self._reschedule = False
+                            played = time.monotonic() - started + (burst if first else 0.0)
+                            ts_offset += max(0.0, min(played, length))
+                            restarted = True
+                            break
+                        if rc != 0 and decision.mode == "copy" and time.monotonic() - started < 5:
+                            log.warning("channel %s: passthrough failed for %s (%s), transcoding instead",
+                                        self.channel.number, slot.item.relpath, err[-300:])
+                            decision = Decision("transcode", None, "passthrough failed")
+                            continue
+                        if rc != 0 and self.profile.hwaccel != "none" and time.monotonic() - started < 5:
+                            log.warning("channel %s: hardware encoding failed (%s), switching to CPU",
+                                        self.channel.number, err[-300:])
+                            self.profile = replace(self.profile, hwaccel="none")
+                            continue
+                        break
+                    if restarted:
+                        break
+                    first = False
+                    if rc != 0:
+                        self.last_error = f"{slot.item.relpath}: {err[-300:]}"
+                        log.warning("channel %s: ffmpeg failed on %s (%s): %s", self.channel.number,
+                                    slot.item.relpath, rc, err[-500:])
+                        if time.monotonic() - started < 1:
+                            # Do not spin through a broken file list; give the CPU a break.
+                            await asyncio.sleep(1)
+                    ts_offset += length
+                if not restarted:
                     break
-                first = False
-                if rc != 0:
-                    self.last_error = f"{slot.item.relpath}: {err[-300:]}"
-                    log.warning("channel %s: ffmpeg failed on %s (%s): %s", self.channel.number, slot.item.relpath, rc, err[-500:])
-                    if time.monotonic() - started < 1:
-                        # Do not spin through a broken file list; give the CPU a break.
-                        await asyncio.sleep(1)
-                ts_offset += length
+                log.info("channel %s: schedule changed, continuing from now", self.channel.number)
+                now = self.clock()
+                slots = self.schedule.iter_from(now)
+                first, resume, burst = True, "continuous", 0.0
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -533,6 +554,13 @@ class ChannelStream:
             self._broadcast(None)
             self.viewers.clear()
             log.info("channel %s: encoder stopped", self.channel.number)
+
+    def reschedule(self) -> None:
+        """Pick up a changed schedule right away instead of after the current video."""
+        if self.running and self._proc and self._proc.returncode is None:
+            self._reschedule = True
+            with contextlib.suppress(ProcessLookupError):
+                self._proc.kill()
 
     async def _kill(self) -> None:
         proc, self._proc = self._proc, None

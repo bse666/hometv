@@ -18,10 +18,11 @@ from .channels import Channel, ConfigError
 from .config import Settings
 from .address import AddressBook, is_loopback
 from .editor import render_editor
-from .guide import guide_data, render_guide, window_start
+from .guide import guide_data, render_guide, render_requests, window_start
 from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
 from .scanner import scan
+from .requests import RequestError, RequestSchedule, RequestStore
 from .schedule import BlockSchedule, Schedule, make_schedule
 from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
 
@@ -39,8 +40,9 @@ class Lineup:
 class Registry:
     """Builds channels from library + config, rebuilding when either changes."""
 
-    def __init__(self, conn, settings: Settings, t: Translator):
+    def __init__(self, conn, settings: Settings, t: Translator, requests: RequestStore | None = None):
         self.conn = conn
+        self.requests = requests
         self.settings = settings
         self.t = t
         self.library_version = 0
@@ -52,6 +54,10 @@ class Registry:
             return self.settings.channels_file.stat().st_mtime
         except OSError:
             return None
+
+    def _schedule(self, ch: Channel):
+        sched = make_schedule(ch)
+        return RequestSchedule(sched, self.requests) if ch.requests and self.requests else sched
 
     def _config_text(self) -> str | None:
         try:
@@ -68,7 +74,7 @@ class Registry:
                 specs, source = channels_mod.load_specs(self.settings.channels_file, media, self.t)
                 chans = channels_mod.build(specs, media)
                 transcode.attach(chans, self._config_text() if source == "file" else None)
-                self._lineup = Lineup(chans, {c.number: make_schedule(c) for c in chans}, source)
+                self._lineup = Lineup(chans, {c.number: self._schedule(c) for c in chans}, source)
                 log.info("lineup: %d channels (%s)", len(chans), source)
             except ConfigError as exc:
                 # Keep the previous channels running, report the problem.
@@ -81,7 +87,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     t = Translator(settings.language)
     conn = db.connect(settings.db_path)
-    registry = Registry(conn, settings, t)
+    requests = RequestStore(conn)
+    requests.prune()
+    registry = Registry(conn, settings, t, requests)
     audio_langs = tuple(a.strip().lower() for a in settings.audio_languages.split(",") if a.strip()) or tuple(t.list("audio_languages"))
     profile = OutputProfile(
         height=settings.output_height, fps=settings.output_fps, preset=settings.x264_preset,
@@ -199,7 +207,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "viewers": len(cs.viewers) if cs else 0,
                 "resume": ch.resume,
                 "blocks": [{"name": b.name, "time": b.label, "videos": len(b.items), "order": b.order} for b in ch.blocks],
-                "block_now": sched.current_block(now) if isinstance(sched, BlockSchedule) else 0,
+                "block_now": sched.current_block(now) if hasattr(sched, "current_block") else 0,
+                "requests": ch.requests,
             })
         return {"source": lineup.source, "error": lineup.error, "channels": out}
 
@@ -382,6 +391,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "channels": guide_data(sorted(registry.lineup().schedules.values(), key=lambda s: s.channel.number),
                                        start, start + hours * 3600, now, tz)}
 
+    # --- requests -------------------------------------------------------------
+
+    @app.get("/api/library/search")
+    def library_search(q: str = Query(..., min_length=1, max_length=100)) -> list[dict]:
+        return [{"id": m["id"], "title": channels_mod.Item.from_row(m).display_title, "relpath": m["relpath"],
+                 "minutes": round((m.get("duration") or 0) / 60), "year": m.get("year")}
+                for m in db.search_media(conn, q)]
+
+    @app.get("/api/requests")
+    def list_requests() -> dict:
+        lineup = registry.lineup()
+        return {"channels": [{"number": c.number, "name": c.name} for c in lineup.channels if c.requests],
+                "requests": [q.as_dict() for q in requests.all()]}
+
+    @app.post("/api/requests")
+    def add_request(body: dict = Body(...)) -> dict:
+        try:
+            number, media_id = int(body["channel"]), int(body["media_id"])
+            start = float(body.get("start") or time.time())
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, "channel, media_id and start are needed") from exc
+        ch, _ = channel_or_404(number)
+        if not ch.requests:
+            raise HTTPException(422, f"channel {number} does not take requests")
+        try:
+            req = requests.add(number, media_id, start)
+        except RequestError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        log.info("request: %s on channel %s at %s", req.item.relpath, number, time.strftime("%H:%M", time.localtime(req.start)))
+        if (cs := streams.streams.get(number)) is not None:
+            cs.reschedule()
+        return req.as_dict()
+
+    @app.delete("/api/requests/{request_id:int}")
+    def delete_request(request_id: int) -> dict:
+        found = [q for q in requests.all() if q.id == request_id]
+        if not requests.delete(request_id):
+            raise HTTPException(404, "no such request")
+        if found and (cs := streams.streams.get(found[0].channel)) is not None:
+            cs.reschedule()
+        return {"deleted": request_id}
+
+    @app.get("/requests", response_class=HTMLResponse)
+    def requests_page() -> str:
+        return render_requests(t, STYLE)
+
     @app.get("/channels/edit", response_class=HTMLResponse)
     def editor() -> str:
         return render_editor(t, STYLE)
@@ -419,7 +474,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
         pct = 100 * (now - cur.start) / max(cur.end - cur.start, 1)
         left = round((cur.end - now) / 60)
         block_note = ""
-        if isinstance(sched, BlockSchedule):
+        if hasattr(sched, "current_block"):
             n = sched.current_block(now)
             if n:
                 b = ch.blocks[n - 1]
@@ -484,7 +539,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 {address_html}
 <p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code></p>
 <p class=links><a href="/epg.xml">{e(t('ui.guide'))}</a> <code>{e(base)}/epg.xml</code></p>
-<p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a></p>
+<p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a> <a href="/requests">⭐ {e(t('ui.requests.title'))}</a></p>
 <h2>{e(t('ui.channels'))}</h2>{error}{table}<p class=muted>{source}</p>
 <p><a href="/channels/edit">{e(t('ui.edit_channels'))}</a></p>
 <h2>{e(t('ui.library'))}</h2><p>{e(summary)}</p>
