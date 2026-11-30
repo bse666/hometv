@@ -479,6 +479,9 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
         raise ConfigError(f"invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError("top level must be a mapping with 'channels'")
+    from .templates import apply_templates
+
+    data = apply_templates(data)
     from .breaks import parse_breaks
     from .transcode import parse_policy, parse_transcode
 

@@ -227,6 +227,27 @@ channels:
 
 With `fill_to_minutes`, every program plus its breaks fills whole 15/30/60-minute slots: programs start at :00 and :30 and the last filler is cut where needed. Break clips never show up as programs on a channel that uses them, and the guide shows each break as part of the program around it. The channel overlay only appears for programs, not for clips.
 
+### Templates
+
+The editor can add a channel from a template ("Saturday Morning Cartoons", "Sitcom Marathon", "80s Movies", "Late Night" with horror from 23:00, "Retro TV" up to 1999 with breaks, "Documentaries", "Family" with kids' shows during the day) and fill a breaks section from a break template (`ident_only`, `classic`, `commercial_block`, `half_hour_grid`). In YAML, refer to them by name; anything set on the channel wins:
+
+```yaml
+templates:                       # your own, next to the built-in ones
+  cinema: {order: shuffle, no_repeat_hours: 72, include: [{category: Movies}], breaks: trailers}
+break_templates:
+  trailers: {commercials: [{category: Trailers}], commercials_count: 3}
+
+channels:
+  - number: 10
+    template: sitcom_marathon
+    name: Sitcoms
+  - number: 11
+    template: cinema
+    name: Cinema
+```
+
+Built-in templates look for typical folder names in English and German (`Movies`/`Filme`, `Series`/`Serien`, `Ads`/`Werbung`, `Idents`/`Senderkennung`, `Fillers`/`Füller`) and for genres from `.nfo` files.
+
 ### Repeats and weighting
 
 ```yaml

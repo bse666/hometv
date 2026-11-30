@@ -10,6 +10,7 @@ import html
 import json
 
 from .i18n import Translator
+from .templates import catalog
 from .transcode import BUILTIN_PROFILES, MODES, PRESETS
 
 TEXT_FIELDS = ["category", "tag", "genre", "series", "title", "path", "color_standard", "video_codec", "container"]
@@ -30,6 +31,7 @@ LABEL_KEYS = [
     "channel_transcode", "channel_transcode_help", "transcoded", "passed_through", "tc_no_profile", "tc_global",
     "breaks", "breaks_help", "channel_breaks", "br_mode", "br_default", "br_off", "br_own", "br_ident", "br_ident_help",
     "br_commercials", "br_commercials_help", "br_count", "br_fill", "br_fill_off", "br_fillers", "br_fillers_help",
+    "from_template", "br_template", "br_template_pick",
     "rotation", "rotation_help", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
 ]
 
@@ -38,7 +40,8 @@ def render_editor(t: Translator, style: str) -> str:
     labels = {k: t(f"ui.editor.{k}") for k in LABEL_KEYS}
     fields = {f: t(f"ui.field.{f}") for f in TEXT_FIELDS + NUMBER_FIELDS + list(CHOICE_FIELDS)}
     config = {"labels": labels, "fields": fields, "text": TEXT_FIELDS, "number": NUMBER_FIELDS, "choice": CHOICE_FIELDS,
-              "modes": list(MODES), "presets": list(PRESETS), "builtin_profiles": BUILTIN_PROFILES}
+              "modes": list(MODES), "presets": list(PRESETS), "builtin_profiles": BUILTIN_PROFILES,
+              "templates": catalog(t)}
     page = PAGE.replace("__STYLE__", style).replace("__LANG__", html.escape(t.lang))
     page = page.replace("__TITLE__", html.escape(labels["title"])).replace("__CONFIG__", json.dumps(config, ensure_ascii=False))
     return page
@@ -65,7 +68,7 @@ input,select{font:inherit;width:100%;box-sizing:border-box;padding:5px 7px;borde
 <p><a href="/" id=back></a></p>
 <h1 id=title></h1><p class=muted id=help></p>
 <div class="row tabs"><button id=tab-form class=active></button><button id=tab-yaml></button></div>
-<div id=form-view><p class="muted small" id=form-note></p><div id=transcode class=ch></div><div id=breaks class=ch></div><div id=channels></div><button id=add-channel></button></div>
+<div id=form-view><p class="muted small" id=form-note></p><div id=transcode class=ch></div><div id=breaks class=ch></div><div id=channels></div><div class=row><button id=add-channel></button><select id=from-template style="max-width:340px"></select></div></div>
 <div id=yaml-view hidden><textarea id=cfg spellcheck=false></textarea></div>
 <div class=row><button id=preview></button><button id=save></button><span id=msg></span></div>
 <div id=out></div>
@@ -169,6 +172,9 @@ function profileNames() {
 function fromData() {
   tcModel = tcFrom(data.transcode, true);
   brModel = brFrom(data.breaks); if (brModel.mode === 'default') brModel.mode = 'own';
+  fromDataChannels();
+}
+function fromDataChannels() {
   model = (data.channels || []).map(ch => ({
     raw: ch,
     tc: tcFrom(ch.transcode, false),
@@ -257,7 +263,8 @@ function renderTranscode() {
 }
 function breaksHtml(path, b) {
   const raw = b.raw;
-  return `<div class=grid><div><label>${esc(L.br_count)}</label><input type=number min=0 max=20 data-act=brprop data-path="${path}" data-k=commercials_count value="${esc(raw.commercials_count ?? '')}"></div>
+  const pick = `<div><label>${esc(L.br_template)}</label>${select([['', L.br_template_pick], ...Object.entries(C.templates.break_labels)], '', `data-act=brtpl data-path="${path}"`)}</div>`;
+  return `<div class=grid>${pick}<div><label>${esc(L.br_count)}</label><input type=number min=0 max=20 data-act=brprop data-path="${path}" data-k=commercials_count value="${esc(raw.commercials_count ?? '')}"></div>
     <div><label>${esc(L.br_fill)}</label>${select([['', L.br_fill_off], ['15', '15'], ['30', '30'], ['60', '60']], raw.fill_to_minutes, `data-act=brprop data-path="${path}" data-k=fill_to_minutes`)}</div></div>
     <h3>${esc(L.br_ident)}</h3><p class="muted small">${esc(L.br_ident_help)}</p>${groupsHtml(`${path}.ident`, b.ident)}
     <h3>${esc(L.br_commercials)}</h3><p class="muted small">${esc(L.br_commercials_help)}</p>${groupsHtml(`${path}.commercials`, b.commercials)}
@@ -337,6 +344,12 @@ function handle(ev, click) {
     return;
   }
   if (act === 'brprop') { const raw = resolve(d.path).raw; if (val === '') delete raw[d.k]; else raw[d.k] = Number(val); return; }
+  if (act === 'brtpl') {
+    if (!val || ev.type !== 'change') return;
+    const target = resolve(d.path), fresh = brFrom(JSON.parse(JSON.stringify(C.templates.breaks[val])));
+    Object.assign(target, {raw: fresh.raw, ident: fresh.ident, commercials: fresh.commercials, fillers: fresh.fillers});
+    render(); return;
+  }
   if (act === 'brmode') { model[d.c].br.mode = val; render(); return; }
   if (act === 'wprop') { model[d.c].weights[d.i].weight = Number(val); return; }
   if (act === 'tcrule') { resolve(d.path).rules[d.i][d.k] = val; if (ev.type === 'change') render(); return; }
@@ -364,6 +377,17 @@ function handle(ev, click) {
   if (act === 'delchannel') model.splice(Number(d.c), 1);
   render();
 }
+const T = C.templates;
+$('from-template').innerHTML = `<option value="">${esc(L.from_template)}</option>` +
+  Object.entries(T.channel_labels).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
+$('from-template').onchange = ev => {
+  const key = ev.target.value; if (!key) return;
+  const n = Math.max(0, ...model.map(m => Number(m.raw.number) || 0)) + 1;
+  const ch = {number: n, ...JSON.parse(JSON.stringify(T.channels[key]))};
+  if (typeof ch.breaks === 'string') ch.breaks = JSON.parse(JSON.stringify(T.breaks[ch.breaks]));
+  const old = data.channels; data.channels = [ch]; const before = model; fromDataChannels(); model = before.concat(model); data.channels = old;
+  ev.target.value = ''; render();
+};
 $('add-channel').onclick = () => {
   const n = Math.max(0, ...model.map(m => Number(m.raw.number) || 0)) + 1;
   model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), br: brFrom(null), weights: [], groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
