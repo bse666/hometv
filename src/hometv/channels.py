@@ -91,9 +91,19 @@ EXAMPLE_CONFIG = """\
 #            series back to back
 #   weights  matching videos come up several times per loop (1-10):
 #              weights: [{when: {series: "The Simpsons"}, weight: 3}]
+#   breaks   idents/commercials/fillers for this channel (replaces the
+#            top-level breaks section) or "off"
 #   transcode  per-channel transcoding, same keys as the top-level
 #            transcode section below except profiles; its rules are
 #            checked before the global ones.
+#
+# Breaks (optional): clips around programs, picked with rules.
+#   breaks:
+#     ident: [{category: Idents}]      # one before each program
+#     commercials: [{category: Ads}]   # after each program
+#     commercials_count: 2
+#     fill_to_minutes: 30              # 0/15/30/60: programs start on the grid
+#     fillers: [{category: Fillers}]   # pad up to the next start
 #
 # Transcoding (optional). Every video is either re-encoded to the channel
 # format ("transcode", optionally with a named profile) or its video track
@@ -197,6 +207,7 @@ class Item:
     video_codec: str | None = None
     bitrate_kbps: int | None = None
     tags: tuple[str, ...] = ()
+    kind: str = "program"  # program, ident, commercial or filler
 
     @property
     def container(self) -> str:
@@ -290,6 +301,7 @@ class Channel:
     sequence: list[Item] | None = None
     no_repeat_hours: float = 0.0  # same video not again within this time (shuffle)
     max_in_a_row: int = 0  # at most this many episodes of one series back to back (shuffle); 0 = no limit
+    breaks: Any = None  # breaks.BreakPlan or None
 
     @property
     def id(self) -> str:
@@ -322,6 +334,7 @@ class ChannelSpec:
     weights: list[tuple[dict, int]] = field(default_factory=list)
     no_repeat_hours: float = 0.0
     max_in_a_row: int = 0
+    breaks: Any = None  # breaks.BreakSpec (OFF = off) or None = defaults
 
 
 def parse_time(value: Any, where: str) -> int:
@@ -466,9 +479,11 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
         raise ConfigError(f"invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError("top level must be a mapping with 'channels'")
+    from .breaks import parse_breaks
     from .transcode import parse_policy, parse_transcode
 
     defaults = data.get("defaults") or {}
+    default_breaks = parse_breaks(data.get("breaks"), "breaks")
     profiles = parse_transcode(data.get("transcode"), "transcode").profiles
     specs: list[ChannelSpec] = []
     seen: set[int] = set()
@@ -529,6 +544,7 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
                                     f"{where} no_repeat_hours", 0, 24 * 60),
             max_in_a_row=int(_number(raw.get("max_in_a_row", defaults.get("max_in_a_row", 0)),
                                      f"{where} max_in_a_row", 0, 100)),
+            breaks=parse_breaks(raw["breaks"], f"{where} breaks") if "breaks" in raw else default_breaks,
         ))
     return specs
 
@@ -619,12 +635,16 @@ def order_items(items: list[Item], order: str, weights: dict[int, int] | None = 
 
 
 def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
+    from .breaks import make_plan
+
     playable = [m for m in media if not m.get("error") and (m.get("duration") or 0) >= 1]
     channels = []
     for spec in sorted(specs, key=lambda s: s.number):
+        break_rules = spec.breaks.rules if spec.breaks else []
         chosen = [
             m for m in playable
             if any(matches(r, m) for r in spec.include) and not any(matches(r, m) for r in spec.exclude)
+            and not any(matches(r, m) for r in break_rules)  # break clips are not programs here
         ]
         if not chosen:
             log.warning("channel %s (%s) has no matching videos, skipping", spec.number, spec.name)
@@ -650,7 +670,8 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
         for bs in spec.blocks:
             if bs.include:
                 rows = [m for m in playable if any(matches(r, m) for r in bs.include)
-                        and not any(matches(r, m) for r in bs.exclude)]
+                        and not any(matches(r, m) for r in bs.exclude)
+                        and not any(matches(r, m) for r in break_rules)]
             else:  # no own rules: the channel's content, filtered by the block's excludes
                 rows = [m for m in chosen if not any(matches(r, m) for r in bs.exclude)]
             if not rows:
@@ -665,6 +686,7 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
             audio_languages=spec.audio_languages, subtitle_languages=spec.subtitle_languages, osd=spec.osd,
             resume=spec.resume, blocks=blocks, transcode=spec.transcode, sequence=sequence,
             no_repeat_hours=spec.no_repeat_hours, max_in_a_row=spec.max_in_a_row,
+            breaks=make_plan(spec.breaks, playable),
         ))
     return channels
 

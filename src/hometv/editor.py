@@ -28,6 +28,8 @@ LABEL_KEYS = [
     "add_profile", "profile_name", "height", "preset", "crf", "max_bitrate", "tc_rules", "tc_rules_help", "add_rule",
     "tc_when", "tc_mode", "mode_auto", "mode_transcode", "mode_copy", "copy_warning", "auto_note",
     "channel_transcode", "channel_transcode_help", "transcoded", "passed_through", "tc_no_profile", "tc_global",
+    "breaks", "breaks_help", "channel_breaks", "br_mode", "br_default", "br_off", "br_own", "br_ident", "br_ident_help",
+    "br_commercials", "br_commercials_help", "br_count", "br_fill", "br_fill_off", "br_fillers", "br_fillers_help",
     "rotation", "rotation_help", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
 ]
 
@@ -63,7 +65,7 @@ input,select{font:inherit;width:100%;box-sizing:border-box;padding:5px 7px;borde
 <p><a href="/" id=back></a></p>
 <h1 id=title></h1><p class=muted id=help></p>
 <div class="row tabs"><button id=tab-form class=active></button><button id=tab-yaml></button></div>
-<div id=form-view><p class="muted small" id=form-note></p><div id=transcode class=ch></div><div id=channels></div><button id=add-channel></button></div>
+<div id=form-view><p class="muted small" id=form-note></p><div id=transcode class=ch></div><div id=breaks class=ch></div><div id=channels></div><button id=add-channel></button></div>
 <div id=yaml-view hidden><textarea id=cfg spellcheck=false></textarea></div>
 <div class=row><button id=preview></button><button id=save></button><span id=msg></span></div>
 <div id=out></div>
@@ -119,7 +121,24 @@ function toRule(conds) {
 }
 
 // ---- model -----------------------------------------------------------------
-let model = [], tcModel = null;
+let model = [], tcModel = null, brModel = null;
+function brFrom(raw) {
+  const mode = raw === undefined || raw === null ? 'default' : (raw === false || raw === 'off' ? 'off' : 'own');
+  raw = (raw && typeof raw === 'object') ? raw : {};
+  return {mode, raw: {...raw}, ident: (raw.ident || []).map(toConds), commercials: (raw.commercials || []).map(toConds),
+          fillers: (raw.fillers || []).map(toConds)};
+}
+function brTo(b) {
+  if (b.mode === 'off') return 'off';
+  if (b.mode === 'default') return null;
+  const o = {...b.raw};
+  for (const k of ['ident', 'commercials', 'fillers']) {
+    const rules = b[k].map(toRule).filter(r => Object.keys(r).length);
+    if (rules.length) o[k] = rules; else delete o[k];
+  }
+  for (const k of Object.keys(o)) if (o[k] === '' || o[k] == null) delete o[k];
+  return o;
+}
 function tcFrom(raw, global) {
   raw = (raw && typeof raw === 'object') ? raw : (raw ? {default: raw} : {});
   const t = {raw, rules: (raw.rules || []).map(r => ({conds: toConds(r.when || {}), mode: r.mode || 'transcode', profile: r.profile || ''}))};
@@ -149,9 +168,11 @@ function profileNames() {
 }
 function fromData() {
   tcModel = tcFrom(data.transcode, true);
+  brModel = brFrom(data.breaks); if (brModel.mode === 'default') brModel.mode = 'own';
   model = (data.channels || []).map(ch => ({
     raw: ch,
     tc: tcFrom(ch.transcode, false),
+    br: brFrom(ch.breaks),
     weights: (ch.weights || []).map(w => ({conds: toConds(w.when || {}), weight: w.weight ?? 2})),
     groups: (ch.include || []).map(toConds),
     excludes: (ch.exclude || []).map(toConds),
@@ -159,10 +180,14 @@ function fromData() {
   }));
 }
 function toData() {
+  const br = brTo(brModel);
+  if (br && Object.keys(br).length) data.breaks = br; else delete data.breaks;
   const tc = tcTo(tcModel, true);
   if (tc) data.transcode = tc; else delete data.transcode;
   data.channels = model.map(m => {
     const ch = {...m.raw};
+    const cbr = brTo(m.br);
+    if (cbr !== null) ch.breaks = cbr; else delete ch.breaks;
     const ctc = tcTo(m.tc, false);
     const weights = m.weights.map(w => ({when: toRule(w.conds), weight: Number(w.weight) || 1}));
     if (weights.length) ch.weights = weights; else delete ch.weights;
@@ -230,8 +255,17 @@ function renderTranscode() {
     <button class=small data-act=addprof>+ ${esc(L.add_profile)}</button>
     <h3>${esc(L.tc_rules)}</h3><p class="muted small">${esc(L.tc_rules_help)}</p>${rulesHtml('g', t)}`;
 }
+function breaksHtml(path, b) {
+  const raw = b.raw;
+  return `<div class=grid><div><label>${esc(L.br_count)}</label><input type=number min=0 max=20 data-act=brprop data-path="${path}" data-k=commercials_count value="${esc(raw.commercials_count ?? '')}"></div>
+    <div><label>${esc(L.br_fill)}</label>${select([['', L.br_fill_off], ['15', '15'], ['30', '30'], ['60', '60']], raw.fill_to_minutes, `data-act=brprop data-path="${path}" data-k=fill_to_minutes`)}</div></div>
+    <h3>${esc(L.br_ident)}</h3><p class="muted small">${esc(L.br_ident_help)}</p>${groupsHtml(`${path}.ident`, b.ident)}
+    <h3>${esc(L.br_commercials)}</h3><p class="muted small">${esc(L.br_commercials_help)}</p>${groupsHtml(`${path}.commercials`, b.commercials)}
+    <h3>${esc(L.br_fillers)}</h3><p class="muted small">${esc(L.br_fillers_help)}</p>${groupsHtml(`${path}.fillers`, b.fillers)}`;
+}
 function render() {
   renderTranscode();
+  $('breaks').innerHTML = `<h3>${esc(L.breaks)}</h3><p class="muted small">${esc(L.breaks_help)}</p>${breaksHtml('b', brModel)}`;
   $('channels').innerHTML = model.map((m, ci) => {
     const ch = m.raw;
     const inp = (k, type = 'text') => `<div><label>${esc(L[k === 'audio_language' ? 'audio' : k])}</label><input data-act=prop data-c=${ci} data-k=${k} type=${type} value="${esc(Array.isArray(ch[k]) ? ch[k].join(', ') : ch[k] ?? '')}"></div>`;
@@ -245,6 +279,9 @@ function render() {
       <p class="muted small">${esc(L.languages_hint)}</p>
       <h3>${esc(L.include)}</h3><p class="muted small">${esc(L.include_help)}</p>${groupsHtml(`c${ci}.groups`, m.groups)}
       <h3>${esc(L.exclude)}</h3><p class="muted small">${esc(L.exclude_help)}</p>${groupsHtml(`c${ci}.excludes`, m.excludes)}
+      <h3>${esc(L.channel_breaks)}</h3>
+      <div class="grid wide"><div><label>${esc(L.br_mode)}</label>${select([['default', L.br_default], ['off', L.br_off], ['own', L.br_own]], m.br.mode, `data-act=brmode data-c=${ci}`)}</div></div>
+      ${m.br.mode === 'own' ? breaksHtml(`c${ci}.br`, m.br) : ''}
       <h3>${esc(L.rotation)}</h3><p class="muted small">${esc(L.rotation_help)}</p>
       <div class=grid>${inp('no_repeat_hours', 'number')}${inp('max_in_a_row', 'number')}</div>
       <h3>${esc(L.weights)}</h3><p class="muted small">${esc(L.weights_help)}</p>
@@ -271,7 +308,7 @@ function render() {
 }
 function resolve(path) {  // "c0.groups.1" -> array of conditions / groups; "g..." = global transcode
   const parts = path.split('.');
-  let obj = parts[0] === 'g' ? tcModel : model[Number(parts[0].slice(1))];
+  let obj = parts[0] === 'g' ? tcModel : parts[0] === 'b' ? brModel : model[Number(parts[0].slice(1))];
   for (const p of parts.slice(1)) obj = obj[isNaN(p) ? p : Number(p)];
   return obj;
 }
@@ -299,6 +336,8 @@ function handle(ev, click) {
     if (ev.type === 'change' && d.k !== 'copy_above_height') render();
     return;
   }
+  if (act === 'brprop') { const raw = resolve(d.path).raw; if (val === '') delete raw[d.k]; else raw[d.k] = Number(val); return; }
+  if (act === 'brmode') { model[d.c].br.mode = val; render(); return; }
   if (act === 'wprop') { model[d.c].weights[d.i].weight = Number(val); return; }
   if (act === 'tcrule') { resolve(d.path).rules[d.i][d.k] = val; if (ev.type === 'change') render(); return; }
   if (act === 'tcprof') {
@@ -327,7 +366,7 @@ function handle(ev, click) {
 }
 $('add-channel').onclick = () => {
   const n = Math.max(0, ...model.map(m => Number(m.raw.number) || 0)) + 1;
-  model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), weights: [], groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
+  model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), br: brFrom(null), weights: [], groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
   render();
 };
 

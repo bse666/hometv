@@ -26,7 +26,7 @@ def guide_data(schedules, start: float, end: float, now: float, tz) -> list[dict
     for sched in schedules:
         ch = sched.channel
         progs = []
-        for slot in sched.between(start, end, limit=3000):
+        for slot in sched.programs(start, end, limit=3000):
             it = slot.item
             progs.append({
                 "title": it.display_title, "start": slot.start, "end": slot.end,
