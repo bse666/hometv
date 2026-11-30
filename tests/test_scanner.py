@@ -131,3 +131,27 @@ def test_guide_page(tmp_path):
         data = client.get("/api/guide").json()
         assert data["channels"][0]["programs"] and data["end"] - data["start"] == 6 * 3600
         assert "/guide" in client.get("/").text
+
+
+def test_playlist_address(tmp_path):
+    from hometv.address import clean_url, is_loopback
+
+    assert clean_url("nas.local:8410/") == "http://nas.local:8410" and is_loopback("http://127.0.0.1:8410")
+    assert not is_loopback("http://192.168.1.10:8410")
+    settings = Settings(media_dirs=[tmp_path / "media"], data_dir=tmp_path / "data", scan_interval_minutes=0)
+    with TestClient(create_app(settings), base_url="http://localhost:8410") as client:
+        assert client.get("/api/address").json()["loopback"] is True
+        assert "localhost" in client.get("/").text and "class=error" in client.get("/").text
+        proxied = client.get("/api/address", headers={"X-Forwarded-Host": "tv.home", "X-Forwarded-Proto": "https"}).json()
+        assert proxied["base_url"] == "https://tv.home" and proxied["source"] == "proxy"
+        lan = TestClient(client.app, base_url="http://192.168.1.10:8410")
+        assert lan.get("/api/address").json()["base_url"] == "http://192.168.1.10:8410"
+        assert client.put("/api/address", json={"base_url": "not a url!"}).status_code == 422
+        assert client.put("/api/address", json={"base_url": "192.168.1.20:8410"}).json()["source"] == "saved"
+        assert "http://192.168.1.20:8410/stream/" in client.get("/playlist.m3u").text or client.get("/playlist.m3u").text.startswith("#EXTM3U url-tvg=\"http://192.168.1.20:8410/epg.xml\"")
+    # Saved address survives a restart; the environment variable wins over it.
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/address").json()["base_url"] == "http://192.168.1.20:8410"
+    env = Settings(media_dirs=[tmp_path / "media"], data_dir=tmp_path / "data", scan_interval_minutes=0, base_url="http://tv:8410")
+    with TestClient(create_app(env)) as client:
+        assert client.get("/api/address").json()["source"] == "env"

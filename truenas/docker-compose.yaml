@@ -17,6 +17,9 @@ services:
       HOMETV_X264_PRESET: veryfast # ultrafast on a weak CPU
       HOMETV_HWACCEL: none         # auto to use an Intel/AMD GPU (see below)
       HOMETV_TRANSCODE: auto       # auto = pass 4K through unchanged; transcode or copy
+      # Address players use in the playlist. Set it to your NAS, or leave it
+      # empty and set it on the web page instead.
+      HOMETV_BASE_URL: ""          # e.g. http://192.168.1.10:8410
     volumes:
       - /mnt/tank/media:/media:ro
       - /mnt/tank/apps/hometv:/data
