@@ -37,7 +37,7 @@ TrueNAS SCALE 24.10 ("Electric Eel") or newer: *Apps → Discover Apps → ⋮ �
 
 ## Web page
 
-`http://<host>:8410` shows every channel with what is on now and next, the player URLs, library statistics, which encoder is in use, which channels are being watched, and the most recent log lines ("Problems only" filters warnings and errors). **Edit channels** opens an editor for `channels.yaml` with a live preview of which videos each channel gets; saving applies the channels immediately. There is no login, so only expose the port inside your home network.
+`http://<host>:8410` shows every channel with what is on now and next, the player URLs, library statistics, which encoder is in use, which channels are being watched, and the most recent log lines ("Problems only" filters warnings and errors). **TV guide** (`/guide`) shows all channels on a time line with what runs now and next; click a program for its description and poster. **Edit channels** opens an editor for `channels.yaml` with a live preview of which videos each channel gets; saving applies the channels immediately. There is no login, so only expose the port inside your home network.
 
 ## Subtitles, audio tracks and on-screen channel info
 
@@ -267,6 +267,7 @@ CPU use: each channel that someone is watching needs one encoder. At the default
 |---|---|
 | `/` | status page |
 | `/playlist.m3u` | channel list for IPTV players |
+| `/guide`, `/api/guide` | TV guide as a web page / JSON (`offset`, `hours`) |
 | `/epg.xml` | XMLTV program guide |
 | `/stream/<number>.ts` | live channel stream (MPEG-TS) |
 | `/logo/<number>.svg` | generated channel logo |

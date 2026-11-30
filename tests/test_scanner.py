@@ -116,3 +116,18 @@ def test_editor_parse_and_dump_roundtrip(tmp_path):
         [spec] = parse_config(dumped)
         assert spec.blocks[0].start == 1215 and spec.include == [{"any": [{"genre": "Crime"}, {"rating_min": 8}]}]
         assert client.post("/api/channels/parse", content="channels: [", headers={"Content-Type": "text/plain"}).json()["ok"] is False
+
+
+@needs_ffmpeg
+def test_guide_page(tmp_path):
+    make_video(tmp_path / "media/Movies/a.mp4", "64x48", seconds=300)
+    settings = Settings(media_dirs=[tmp_path / "media"], data_dir=tmp_path / "data", scan_interval_minutes=0)
+    with TestClient(create_app(settings)) as client:
+        client.post("/api/library/scan")
+        page = client.get("/guide", params={"hours": 3})
+        assert page.status_code == 200 and "class='prog now'" in page.text and "<div class=nowline" in page.text
+        later = client.get("/guide", params={"offset": 6}).text
+        assert "<div class=nowline" not in later and "prog" in later
+        data = client.get("/api/guide").json()
+        assert data["channels"][0]["programs"] and data["end"] - data["start"] == 6 * 3600
+        assert "/guide" in client.get("/").text

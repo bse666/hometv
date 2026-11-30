@@ -143,5 +143,10 @@
   "ui.field.min_height": "Height at least (px)",
   "ui.field.max_height": "Height at most (px)",
   "ui.field.min_bitrate_kbps": "Bitrate at least (kbit/s)",
-  "ui.field.max_bitrate_kbps": "Bitrate at most (kbit/s)"
+  "ui.field.max_bitrate_kbps": "Bitrate at most (kbit/s)",
+  "ui.guide_page.title": "TV guide",
+  "ui.guide_page.earlier": "← Earlier",
+  "ui.guide_page.later": "Later →",
+  "ui.guide_page.now": "Now",
+  "ui.guide_page.hours": "{hours} h"
 }

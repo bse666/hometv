@@ -144,5 +144,10 @@
   "ui.field.min_height": "Höhe mindestens (px)",
   "ui.field.max_height": "Höhe höchstens (px)",
   "ui.field.min_bitrate_kbps": "Bitrate mindestens (kbit/s)",
-  "ui.field.max_bitrate_kbps": "Bitrate höchstens (kbit/s)"
+  "ui.field.max_bitrate_kbps": "Bitrate höchstens (kbit/s)",
+  "ui.guide_page.title": "Programmführer",
+  "ui.guide_page.earlier": "← Früher",
+  "ui.guide_page.later": "Später →",
+  "ui.guide_page.now": "Jetzt",
+  "ui.guide_page.hours": "{hours} Std."
 }
