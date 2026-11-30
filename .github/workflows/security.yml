@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Scan ghcr.io image
         id: scan
-        uses: anchore/scan-action@v6
+        uses: anchore/scan-action@v7
         with:
           image: ghcr.io/${{ github.repository }}:latest
           only-fixed: true
