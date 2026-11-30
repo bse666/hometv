@@ -130,7 +130,7 @@ document.querySelectorAll('.prog').forEach(b => b.onclick = () => {{
 
 
 REQUEST_KEYS = ["title", "help", "none", "channel", "search", "search_hint", "pick", "when", "now", "at", "order",
-                "ordered", "upcoming", "empty", "delete", "minutes", "running", "error"]
+                "ordered", "upcoming", "empty", "delete", "minutes", "running", "error", "no_hits"]
 
 
 def render_requests(t: Translator, style: str) -> str:
@@ -181,10 +181,14 @@ async function load() {{
     <td><button data-id=${{q.id}}>${{esc(L.delete)}}</button></td></tr>`).join('')}}</tbody></table>` : `<p class=muted>${{esc(L.empty)}}</p>`;
   document.querySelectorAll('#list button').forEach(b => b.onclick = async () => {{ await fetch(`/api/requests/${{b.dataset.id}}`, {{method: 'DELETE'}}); load(); }});
 }}
+let searchSeq = 0;
 async function search() {{
   const q = $('q').value.trim();
+  const seq = ++searchSeq;
   if (!q) {{ $('results').innerHTML = ''; return; }}
   const r = await (await fetch('/api/library/search?q=' + encodeURIComponent(q))).json();
+  if (seq !== searchSeq) return;  // a newer search is under way; don't let this older answer overwrite it
+  if (!Array.isArray(r) || !r.length) {{ $('results').innerHTML = `<p class=muted>${{esc(L.no_hits)}}</p>`; return; }}
   $('results').innerHTML = r.map(m => `<button data-id=${{m.id}} class="${{picked === m.id ? 'sel' : ''}}">${{esc(m.title)}} <span class=muted>${{m.minutes}} ${{esc(L.minutes)}} · ${{esc(m.relpath)}}</span></button>`).join('');
   document.querySelectorAll('#results button').forEach(b => b.onclick = () => {{ picked = Number(b.dataset.id);
     document.querySelectorAll('#results button').forEach(x => x.classList.toggle('sel', x === b)); }});
