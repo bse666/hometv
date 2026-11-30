@@ -7,6 +7,7 @@ so they survive restarts.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -21,6 +22,18 @@ KEEP_SECONDS = 86400  # finished requests stay visible for a day
 
 class RequestError(ValueError):
     pass
+
+
+class RequestConflict(RequestError):
+    """The slot is taken; ``suggested`` is the next start where the video fits."""
+
+    def __init__(self, message: str, suggested: float):
+        super().__init__(message)
+        self.suggested = suggested
+
+
+def _next_minute(t: float) -> float:
+    return math.ceil(t / 60) * 60
 
 
 @dataclass(frozen=True)
@@ -79,13 +92,25 @@ class RequestStore:
         with self.lock:
             db.prune_requests(self.conn, now - KEEP_SECONDS)
             self._cache = None
-            for q in self._load().get(channel, []):
+            orders = self._load().get(channel, [])
+            for q in orders:
                 if start < q.end and q.start < start + item.duration:
-                    raise RequestError(f"overlaps with {q.item.display_title}")
+                    raise RequestConflict(f"overlaps with {q.item.display_title}",
+                                          next_free(orders, start, item.duration))
             rid = db.add_request(self.conn, channel, media_id, start)
             self._cache = None
             self.version += 1
         return Request(rid, channel, item, start)
+
+    def suggest(self, channel: int, media_id: int, start: float) -> tuple[str, float] | None:
+        """For a clashing order: the title in the way and the next free start, or None if it fits."""
+        m = db.get_media(self.conn, media_id)
+        if not m or not m.get("duration"):
+            return None
+        duration = float(m["duration"])
+        orders = self.for_channel(channel)
+        clash = next((q for q in orders if start < q.end and q.start < start + duration), None)
+        return (clash.item.display_title, next_free(orders, start, duration)) if clash else None
 
     def delete(self, request_id: int) -> bool:
         with self.lock:
@@ -98,6 +123,19 @@ class RequestStore:
         with self.lock:
             db.prune_requests(self.conn, time.time() - KEEP_SECONDS)
             self._cache = None
+
+
+def next_free(orders: list[Request], start: float, duration: float) -> float:
+    """Earliest time at or after ``start`` where ``duration`` seconds fit between ``orders``.
+
+    Pushed-back starts land on the next full minute, so the suggestion reads
+    as a clean clock time and never cuts into the previous order.
+    """
+    t = start
+    for q in sorted(orders, key=lambda q: q.start):
+        if t < q.end and q.start < t + duration:
+            t = _next_minute(q.end)
+    return t
 
 
 class RequestSchedule:

@@ -206,6 +206,8 @@
   "ui.requests.running": "on air",
   "ui.requests.error": "Not possible",
   "ui.requests.no_hits": "Nothing found. Try fewer or other words.",
+  "ui.requests.next_free": "Next free time:",
+  "ui.requests.take_suggestion": "Schedule at {time} instead",
   "template.channel.request_tv": "Request TV",
   "ui.editor.requests": "Requests (order videos)",
   "ui.address.label": "Address for players",

@@ -250,9 +250,9 @@ Built-in templates look for typical folder names in English and German (`Movies`
 
 ### Requests ("Wunschsendung")
 
-A channel with `requests: true` (or the template `request_tv`) is a request channel. On the **Requests** page (`/requests`) you search the library (forgiving: any word order, case, accents and small typos don't matter; title, series, episode codes like `s1e3`, genre, year and file path are searched, best matches first), pick a video and order it for a time or right now. The ordered video takes over that slot, and the channel's regular program keeps running underneath and continues afterwards. Orders that overlap are refused, and orders are kept in the database across restarts. Someone already watching the channel switches to an order that starts "now" within a second. The guide and XMLTV show the ordered videos.
+A channel with `requests: true` (or the template `request_tv`) is a request channel. On the **Requests** page (`/requests`) you search the library (forgiving: any word order, case, accents and small typos don't matter; title, series, episode codes like `s1e3`, genre, year and file path are searched, best matches first), pick a video and order it for a time or right now. The ordered video takes over that slot, and the channel's regular program keeps running underneath and continues afterwards. If the chosen time is taken, the page shows the next free time (after the orders in the way, on a full minute, where the whole video fits) with a one-click "Schedule at HH:MM instead" button. Orders are kept in the database across restarts. Someone already watching the channel switches to an order that starts "now" within a second. The guide and XMLTV show the ordered videos.
 
-API: `GET/POST /api/requests` (`{"channel": 9, "media_id": 123, "start": <unix time>}`), `DELETE /api/requests/{id}`, `GET /api/library/search?q=`.
+API: `GET/POST /api/requests` (`{"channel": 9, "media_id": 123, "start": <unix time>}`; a taken slot answers 409 with `detail` and `suggested_start`), `DELETE /api/requests/{id}`, `GET /api/library/search?q=`.
 
 ### Repeats and weighting
 

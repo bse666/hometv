@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 
 import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from . import __version__, channels as channels_mod, db, logbuffer, transcode
 from .channels import Channel, ConfigError
@@ -23,7 +23,7 @@ from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
 from .scanner import scan
 from .search import LibraryIndex
-from .requests import RequestError, RequestSchedule, RequestStore
+from .requests import RequestConflict, RequestError, RequestSchedule, RequestStore
 from .schedule import BlockSchedule, Schedule, make_schedule
 from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
 
@@ -420,6 +420,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, f"channel {number} does not take requests")
         try:
             req = requests.add(number, media_id, start)
+        except RequestConflict:  # offer the next free start alongside the error
+            if (hint := requests.suggest(number, media_id, max(start, time.time()))) is not None:
+                title, suggested = hint
+                return JSONResponse({"detail": f"overlaps with {title}", "suggested_start": suggested}, status_code=409)
+            raise HTTPException(409, "the time is taken") from None
         except RequestError as exc:
             raise HTTPException(409, str(exc)) from exc
         log.info("request: %s on channel %s at %s", req.item.relpath, number, time.strftime("%H:%M", time.localtime(req.start)))
