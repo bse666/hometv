@@ -13,10 +13,17 @@ from .i18n import Translator
 from .templates import catalog
 from .transcode import BUILTIN_PROFILES, MODES, PRESETS
 
-TEXT_FIELDS = ["category", "tag", "genre", "series", "title", "path", "color_standard", "video_codec", "container"]
-NUMBER_FIELDS = ["year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
-                 "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps"]
-CHOICE_FIELDS = {"aspect": ["4:3", "16:9"], "hdr": ["true", "false"], "interlaced": ["true", "false"]}
+TEXT_FIELDS = ["category", "tag", "folder", "filename", "genre", "series", "title", "path", "color_standard",
+               "video_codec", "container", "audio_language", "subtitle_language"]
+# Taken as typed (no splitting at commas): regular expressions and dates.
+RAW_FIELDS = ["path_regex", "filename_regex", "file_date_from", "file_date_to"]
+NUMBER_FIELDS = ["year_from", "year_to", "season_from", "season_to", "episode_from", "episode_to",
+                 "rating_min", "rating_max", "min_minutes", "max_minutes",
+                 "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps", "min_size_mb", "max_size_mb",
+                 "newer_than_days", "older_than_days"]
+CHOICE_FIELDS = {"kind": ["episode", "movie"], "aspect": ["4:3", "16:9"], "hdr": ["true", "false"],
+                 "interlaced": ["true", "false"], "has_nfo": ["true", "false"]}
+BOOL_FIELDS = ["hdr", "interlaced", "has_nfo"]
 
 LABEL_KEYS = [
     "title", "help", "preview", "save", "saved", "back", "videos", "hours", "empty", "tab_form", "tab_yaml",
@@ -33,14 +40,14 @@ LABEL_KEYS = [
     "br_commercials", "br_commercials_help", "br_count", "br_fill", "br_fill_off", "br_fillers", "br_fillers_help",
     "from_template", "br_template", "br_template_pick",
     "requests", "rotation", "rotation_help", "sec_basics", "sec_content", "sec_rotation", "side_global", "side_channels",
-    "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "no_repeat_across_hours", "duplicates", "dup_skip", "dup_keep", "across_help", "weights", "weights_help", "add_weight", "weight",
+    "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "no_repeat_across_hours", "duplicates", "val_episode", "val_movie", "dup_skip", "dup_keep", "across_help", "weights", "weights_help", "add_weight", "weight",
 ]
 
 
 def render_editor(t: Translator, style: str) -> str:
     labels = {k: t(f"ui.editor.{k}") for k in LABEL_KEYS}
-    fields = {f: t(f"ui.field.{f}") for f in TEXT_FIELDS + NUMBER_FIELDS + list(CHOICE_FIELDS)}
-    config = {"labels": labels, "fields": fields, "text": TEXT_FIELDS, "number": NUMBER_FIELDS, "choice": CHOICE_FIELDS,
+    fields = {f: t(f"ui.field.{f}") for f in TEXT_FIELDS + RAW_FIELDS + NUMBER_FIELDS + list(CHOICE_FIELDS)}
+    config = {"labels": labels, "fields": fields, "text": TEXT_FIELDS, "raw": RAW_FIELDS, "bool": BOOL_FIELDS, "number": NUMBER_FIELDS, "choice": CHOICE_FIELDS,
               "modes": list(MODES), "presets": list(PRESETS), "builtin_profiles": BUILTIN_PROFILES,
               "templates": catalog(t)}
     page = PAGE.replace("__STYLE__", style).replace("__LANG__", html.escape(t.lang))
@@ -120,7 +127,7 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 for (const [id, key] of [['back','back'],['title','title'],['help','help'],['tab-form','tab_form'],['tab-yaml','tab_yaml'],
   ['form-note','form_note'],['add-channel','add_channel'],['preview','preview'],['save','save']]) $(id).textContent = (id==='back'?'← ':'') + L[key];
 let data = {channels: []}, mode = 'form';
-const FIELDS = [...C.text, ...C.number, ...Object.keys(C.choice)];
+const FIELDS = [...C.text, ...C.raw, ...C.number, ...Object.keys(C.choice)];
 const isField = k => FIELDS.includes(k);
 
 // ---- rule <-> conditions -------------------------------------------------
@@ -149,7 +156,8 @@ function simple(r) {  // {field: v} or {not: {field: v}}
 function value(field, raw) {
   raw = String(raw).trim();
   if (C.number.includes(field)) return Number(raw);
-  if (field === 'hdr' || field === 'interlaced') return raw === 'true';
+  if (C.bool.includes(field)) return raw === 'true';
+  if (C.raw.includes(field)) return raw;
   const parts = raw.split(',').map(s => s.trim()).filter(Boolean);
   return parts.length > 1 ? parts : (parts[0] ?? '');
 }
@@ -260,7 +268,7 @@ function condRow(path, c, i) {
   if (c.complex) return `<div class=cond><span class="muted small" style="grid-column:1/-2">${esc(L.complex)}: <code>${esc(JSON.stringify(c.complex))}</code></span><button class=x data-act=delcond data-path="${path}" data-i=${i}>×</button></div>`;
   const fieldSel = select(FIELDS.map(f => [f, F[f]]), c.field, `data-act=field data-path="${path}" data-i=${i}`);
   const notSel = select([['0', '='], ['1', L.is_not]], c.not ? '1' : '0', `data-act=not data-path="${path}" data-i=${i}`);
-  const input = C.choice[c.field] ? select(C.choice[c.field].map(v => [v, v === 'true' ? L.yes : v === 'false' ? L.no : v]), c.value, `data-act=value data-path="${path}" data-i=${i}`)
+  const input = C.choice[c.field] ? select(C.choice[c.field].map(v => [v, v === 'true' ? L.yes : v === 'false' ? L.no : L['val_' + v] ?? v]), c.value, `data-act=value data-path="${path}" data-i=${i}`)
     : `<input data-act=value data-path="${path}" data-i=${i} value="${esc(c.value)}" ${C.number.includes(c.field) ? 'type=number step=any' : ''}>`;
   return `<div class=cond>${fieldSel}${notSel}${input}<button class=x data-act=delcond data-path="${path}" data-i=${i}>×</button></div>`;
 }

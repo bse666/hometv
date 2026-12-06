@@ -12,14 +12,19 @@ filter on; nothing is split by format unless a rule says so.
 
 from __future__ import annotations
 
+import datetime as _dt
 import fnmatch
 import hashlib
 import logging
+import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
-from pathlib import Path
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+import regex
 import yaml
 
 log = logging.getLogger(__name__)
@@ -34,7 +39,13 @@ RULE_FIELDS = {
     "category", "tag", "series", "title", "path", "genre", "aspect", "color_standard",
     "hdr", "interlaced", "year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
     "video_codec", "container", "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps",
+    # Work without any .nfo files: folders and file names, file facts.
+    "folder", "filename", "path_regex", "filename_regex", "kind", "has_nfo",
+    "season_from", "season_to", "episode_from", "episode_to",
+    "min_size_mb", "max_size_mb", "file_date_from", "file_date_to", "newer_than_days", "older_than_days",
+    "audio_language", "subtitle_language",
 }
+KINDS = {"episode", "movie"}
 
 EXAMPLE_CONFIG = """\
 # HomeTV channel configuration.
@@ -63,6 +74,21 @@ EXAMPLE_CONFIG = """\
 #   container       file type, e.g. mkv, mp4, avi
 #   min_height, max_height   picture height in pixels (2160 = 4K)
 #   min_bitrate_kbps, max_bitrate_kbps   overall bitrate of the file
+#
+# These need no .nfo files at all:
+#   folder          any folder in the path, e.g. "Staffel*" or "Kids"
+#   filename        file name with extension, e.g. "*German*.mkv"
+#   path_regex, filename_regex   regular expression (case-insensitive,
+#                   matches anywhere), e.g. "720p|1080p" or "German|Deutsch"
+#   kind            episode (series/season/episode found) or movie
+#   season_from, season_to, episode_from, episode_to   from S01E02 / 1x02
+#   has_nfo         true / false: has .nfo details (plot, genre or rating)
+#   min_size_mb, max_size_mb   file size
+#   file_date_from, file_date_to   file date, "2024-06-01"
+#   newer_than_days, older_than_days   file date relative to today
+#   audio_language, subtitle_language   has a track in this language, e.g. [ger, deu]
+#   year_from/year_to also use a year in a folder name ("Star Trek (1966)")
+#   when neither the .nfo nor the file name has one.
 #
 # Channel options:
 #   number   channel number (unique)
@@ -220,6 +246,8 @@ class Item:
     bitrate_kbps: int | None = None
     tags: tuple[str, ...] = ()
     kind: str = "program"  # program, ident, commercial or filler
+    size: int = 0
+    mtime: float = 0.0
     # Same id for copies of the same video under different paths (see duplicates.py).
     content_id: int | None = None
 
@@ -239,6 +267,9 @@ class Item:
             "color_standard": self.color_standard, "hdr": self.hdr, "interlaced": self.interlaced,
             "year": self.year, "rating": self.rating, "duration": self.duration, "height": self.height,
             "width": self.width, "video_codec": self.video_codec, "bitrate_kbps": self.bitrate_kbps,
+            "season": self.season, "episode": self.episode, "plot": self.plot, "size": self.size, "mtime": self.mtime,
+            "audio_streams": [dict(a) for a in self.audio_streams],
+            "subtitle_streams": [dict(a) for a in self.subtitle_streams],
         }
 
     @classmethod
@@ -256,7 +287,7 @@ class Item:
             plot=m.get("plot"), genres=tuple(m.get("genres") or ()), poster=m.get("poster"), rating=m.get("rating"),
             video_codec=m.get("video_codec"), bitrate_kbps=m.get("bitrate_kbps"),
             tags=tuple(m.get("tags") or ()) + tuple(m.get("nfo_tags") or ()),
-            content_id=m.get("content_id"),
+            content_id=m.get("content_id"), size=m.get("size") or 0, mtime=m.get("mtime") or 0.0,
         )
 
     @property
@@ -401,6 +432,60 @@ def _text_match(patterns: Any, values: list[str | None]) -> bool:
 GROUP_KEYS = {"all", "any", "not"}
 
 
+_FOLDER_YEAR = re.compile(r"(?:^|[^0-9])((?:19|20)\d{2})(?:[^0-9]|$)")
+
+
+def effective_year(m: dict) -> int | None:
+    """The year from .nfo or file name, else from the closest folder name."""
+    if m.get("year") is not None:
+        return m["year"]
+    for folder in reversed(PurePosixPath(m.get("relpath") or "").parts[:-1]):
+        found = _FOLDER_YEAR.search(folder)
+        if found:
+            return int(found.group(1))
+    return None
+
+
+MAX_REGEX = 300  # characters
+REGEX_TIMEOUT = 0.05  # seconds per file; a runaway pattern counts as "no match"
+
+
+@lru_cache(maxsize=256)
+def _regex(pattern: str):
+    """Rule patterns come from the config/editor, so they run in the ``regex``
+    module with a time limit instead of ``re`` (no catastrophic backtracking)."""
+    if len(pattern) > MAX_REGEX:
+        raise ValueError(f"longer than {MAX_REGEX} characters")
+    return regex.compile(pattern, regex.IGNORECASE)
+
+
+def _regex_search(pattern: str, text: str) -> bool:
+    try:
+        return _regex(pattern).search(text, timeout=REGEX_TIMEOUT) is not None
+    except TimeoutError:
+        log.warning("regular expression %r took too long on %r, treated as no match", pattern, text)
+        return False
+
+
+def _date(value: Any) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, _dt.datetime):
+        return value.timestamp()
+    if isinstance(value, _dt.date):
+        return _dt.datetime(value.year, value.month, value.day).timestamp()
+    return _dt.datetime.strptime(str(value).strip(), "%Y-%m-%d").timestamp()
+
+
+def _has_language(want: Any, streams) -> bool:
+    langs = {str(w).casefold() for w in _as_list(want)}
+    for st in streams or ():
+        lang = (dict(st) if not isinstance(st, dict) else st).get("language")
+        if lang and str(lang).casefold() in langs:
+            return True
+    return False
+
+
 def _field_match(key: str, want: Any, m: dict) -> bool:
     if key == "category":
         return _text_match(want, [m.get("category")])
@@ -415,9 +500,9 @@ def _field_match(key: str, want: Any, m: dict) -> bool:
     if key == "aspect":
         return m.get("aspect") in [str(a) for a in _as_list(want)]
     if key in {"hdr", "interlaced"}:
-        return bool(m.get(key)) == bool(want)
+        return bool(m.get(key)) == _truthy(want)
     if key in {"year_from", "year_to"}:
-        year = m.get("year")
+        year = effective_year(m)
         return year is not None and (year >= int(want) if key == "year_from" else year <= int(want))
     if key in {"rating_min", "rating_max"}:
         rating = m.get("rating")
@@ -433,7 +518,45 @@ def _field_match(key: str, want: Any, m: dict) -> bool:
     if key in {"min_minutes", "max_minutes"}:
         minutes = (m.get("duration") or 0) / 60
         return minutes >= float(want) if key == "min_minutes" else minutes <= float(want)
+    relpath = m.get("relpath") or ""
+    if key == "folder":
+        return _text_match(want, list(PurePosixPath(relpath).parts[:-1]))
+    if key == "filename":
+        return _text_match(want, [PurePosixPath(relpath).name])
+    if key in {"path_regex", "filename_regex"}:
+        text = relpath if key == "path_regex" else PurePosixPath(relpath).name
+        return any(_regex_search(str(p), text) for p in _as_list(want))
+    if key == "kind":
+        episode = m.get("episode") is not None or bool(m.get("series"))
+        return ("episode" if episode else "movie") in [str(k).lower() for k in _as_list(want)]
+    if key == "has_nfo":
+        described = bool(m.get("plot") or m.get("genres") or m.get("rating") is not None)
+        return described == _truthy(want)
+    if key in {"season_from", "season_to", "episode_from", "episode_to"}:
+        value = m.get("season" if key.startswith("season") else "episode")
+        return value is not None and (value >= int(want) if key.endswith("_from") else value <= int(want))
+    if key in {"min_size_mb", "max_size_mb"}:
+        size = (m.get("size") or 0) / 1_000_000
+        return bool(size) and (size >= float(want) if key == "min_size_mb" else size <= float(want))
+    if key in {"file_date_from", "file_date_to", "newer_than_days", "older_than_days"}:
+        mtime = m.get("mtime")
+        if not mtime or mtime < 0:
+            return False
+        if key == "file_date_from":
+            return mtime >= _date(want)
+        if key == "file_date_to":
+            return mtime < _date(want) + 86400  # the whole day counts
+        age_days = (time.time() - mtime) / 86400
+        return age_days <= float(want) if key == "newer_than_days" else age_days >= float(want)
+    if key == "audio_language":
+        return _has_language(want, m.get("audio_streams"))
+    if key == "subtitle_language":
+        return _has_language(want, m.get("subtitle_streams"))
     return False
+
+
+def _truthy(value: Any) -> bool:
+    return value if isinstance(value, bool) else str(value).strip().lower() in {"true", "yes", "1", "on"}
 
 
 def matches(rule: dict, m: dict) -> bool:
@@ -461,7 +584,9 @@ def matches(rule: dict, m: dict) -> bool:
 # --- config --------------------------------------------------------------
 
 _NUMERIC = {"year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
-            "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps"}
+            "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps",
+            "season_from", "season_to", "episode_from", "episode_to", "min_size_mb", "max_size_mb",
+            "newer_than_days", "older_than_days"}
 
 
 def _check_rule(rule: Any, where: str) -> None:
@@ -482,6 +607,20 @@ def _check_rule(rule: Any, where: str) -> None:
                 float(value)
             except (TypeError, ValueError) as exc:
                 raise ConfigError(f"{where}: {key} must be a number") from exc
+        elif key in {"path_regex", "filename_regex"}:
+            for p in _as_list(value):
+                try:
+                    _regex(str(p))
+                except (regex.error, ValueError) as exc:
+                    raise ConfigError(f"{where}: {key} {p!r} is not a valid regular expression ({exc})") from exc
+        elif key in {"file_date_from", "file_date_to"}:
+            try:
+                _date(value)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"{where}: {key} must be a date like 2024-06-01") from exc
+        elif key == "kind":
+            if not all(str(k).lower() in KINDS for k in _as_list(value)):
+                raise ConfigError(f"{where}: kind must be episode or movie")
 
 
 def _rules(raw: Any, where: str) -> list[dict]:
