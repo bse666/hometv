@@ -4,7 +4,6 @@ Ideas that are agreed but not built yet. Roughly in priority order within each s
 
 ## Channels
 
-- **Repeat protection across channels.** Avoid the same video on two channels at the same time or within N hours.
 - **Smarter block edges.** Optionally let a running program finish before a time block starts (instead of cutting it), with the block starting late or a filler covering the gap.
 - **Pre-transcoding.** Convert expensive sources (4K, HDR, exotic codecs) ahead of time in the background into a cache, so playback needs no live re-encoding and no passthrough compromises.
 - **Requests from the player.** Order a video from the IPTV client itself (e.g. a "request" channel that lists choices), not only from the web page.

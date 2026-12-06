@@ -272,6 +272,29 @@ API: `GET/POST /api/requests` (`{"channel": 9, "media_id": 123, "start": <unix t
 
 `weights` work with every order: with `interleave` a heavier series gets extra turns in the rotation, with `sequential` the heavier videos are played again after the full pass, and with `shuffle` they are mixed in. `no_repeat_hours` and `max_in_a_row` apply to `shuffle` (the other orders already spread things out). They are best effort: a channel with only a few hours of videos has to repeat sooner. Both can also go under `defaults:` for all channels.
 
+### No duplicate videos
+
+The same video should not run on two channels at once, or one right after the other. Every channel in `shuffle` order therefore plans around the other channels and keeps the same video at least `no_repeat_across_hours` (default 3) away from where it airs elsewhere. Channels in `interleave` or `sequential` order keep their episode order; the shuffled channels bend around them, lower channel numbers first. Only the order within a loop changes, so the schedule stays fixed by the clock and the guide stays right. Like the other repeat rules this is best effort: a small channel that shares all its videos with another may still meet it now and then.
+
+HomeTV also finds **copies of the same video under different paths**, without any `.nfo` files:
+
+- identical files (same size and same bytes at the start, middle and end; computed once per file during the scan),
+- the same episode (series, season and episode number from folders and file names like `S01E02` or `1x02`) or the same film (title and year from the file name, e.g. `Alien (1979).mkv`), when the running times differ by at most 3 % (at least 90 s). A director's cut with a different length stays separate.
+
+A channel plays only the best copy (tallest picture, then highest bitrate). Copies count as the same video for the rule above. The start page shows how many copies were found, with a link to the list (`GET /api/library/duplicates`).
+
+```yaml
+defaults:
+  no_repeat_across_hours: 4    # for all channels
+channels:
+  - number: 9
+    name: Everything
+    order: shuffle
+    no_repeat_across_hours: 0  # this channel may overlap with the others
+    duplicates: keep           # and plays every copy
+    include: [{}]
+```
+
 ### Tuning in
 
 `resume` decides what you see when you switch to a channel that nobody was watching:

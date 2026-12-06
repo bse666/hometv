@@ -13,7 +13,7 @@ import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
-from . import __version__, channels as channels_mod, db, logbuffer, transcode
+from . import __version__, channels as channels_mod, db, duplicates, logbuffer, transcode
 from .channels import Channel, ConfigError
 from .config import Settings
 from .address import AddressBook, is_loopback
@@ -24,7 +24,7 @@ from .iptv import logo_svg, m3u, xmltv
 from .scanner import scan
 from .search import LibraryIndex
 from .requests import RequestConflict, RequestError, RequestSchedule, RequestStore
-from .schedule import BlockSchedule, Schedule, make_schedule
+from .schedule import BlockSchedule, Schedule, coordinate, make_schedule
 from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
 
 log = logging.getLogger(__name__)
@@ -56,9 +56,11 @@ class Registry:
         except OSError:
             return None
 
-    def _schedule(self, ch: Channel):
-        sched = make_schedule(ch)
-        return RequestSchedule(sched, self.requests) if ch.requests and self.requests else sched
+    def _schedules(self, chans: list[Channel]) -> dict:
+        base = {c.number: make_schedule(c) for c in chans}
+        coordinate(list(base.values()))  # no video on two channels at once
+        return {n: RequestSchedule(s, self.requests) if s.channel.requests and self.requests else s
+                for n, s in base.items()}
 
     def _config_text(self) -> str | None:
         try:
@@ -75,7 +77,7 @@ class Registry:
                 specs, source = channels_mod.load_specs(self.settings.channels_file, media, self.t)
                 chans = channels_mod.build(specs, media)
                 transcode.attach(chans, self._config_text() if source == "file" else None)
-                self._lineup = Lineup(chans, {c.number: self._schedule(c) for c in chans}, source)
+                self._lineup = Lineup(chans, self._schedules(chans), source)
                 log.info("lineup: %d channels (%s)", len(chans), source)
             except ConfigError as exc:
                 # Keep the previous channels running, report the problem.
@@ -174,9 +176,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict:
         return {"status": "ok", "version": __version__}
 
+    def full_stats() -> dict:
+        found = duplicates.groups(db.list_media(conn))
+        return {**db.stats(conn), "duplicates": sum(len(g) - 1 for g in found)}
+
     @app.get("/api/library/stats")
     def library_stats() -> dict:
-        return {**db.stats(conn), "scanning": state["scanning"] > 0, "last_scan": state["last_scan"]}
+        return {**full_stats(), "scanning": state["scanning"] > 0, "last_scan": state["last_scan"]}
+
+    @app.get("/api/library/duplicates")
+    def library_duplicates() -> list[dict]:
+        """Copies of the same video; the first path of each group is the one channels play."""
+        return [
+            {"title": g[0]["title"], "series": g[0].get("series"), "season": g[0].get("season"),
+             "episode": g[0].get("episode"), "year": g[0].get("year"),
+             "copies": [{"id": m["id"], "relpath": m["relpath"], "height": m.get("height"),
+                         "duration": m.get("duration"), "size": m.get("size")} for m in g]}
+            for g in duplicates.groups(db.list_media(conn))
+        ]
 
     @app.get("/api/library")
     def library(
@@ -377,7 +394,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, log_level: str = Query("INFO", alias="log")) -> str:
         url, source = addresses.resolve(request.headers, str(request.base_url))
-        return render_index(registry.lineup(), db.stats(conn), url, settings, t,
+        return render_index(registry.lineup(), full_stats(), url, settings, t,
                             status(), logs.tail(60, log_level), log_level.upper(), address_source=source)
 
     @app.get("/guide", response_class=HTMLResponse)
@@ -507,7 +524,9 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
                path=f"<code>{e(str(cfg))}</code>")
     )
     error = f"<p class=error>{e(t('ui.config_error', error=lineup.error))}</p>" if lineup.error else ""
-    summary = t("ui.library_summary", files=stats["files"], hours=stats["hours"], errors=stats["errors"])
+    summary = e(t("ui.library_summary", files=stats["files"], hours=stats["hours"], errors=stats["errors"]))
+    if stats.get("duplicates"):
+        summary += f' · <a href="/api/library/duplicates">{e(t("ui.duplicates", count=stats["duplicates"]))}</a>'
     status = status or {}
     active = status.get("active_channels") or []
     active_html = "".join(
@@ -550,7 +569,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 <p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a> <a href="/requests">⭐ {e(t('ui.requests.title'))}</a></p>
 <h2>{e(t('ui.channels'))}</h2>{error}{table}<p class=muted>{source}</p>
 <p><a href="/channels/edit">{e(t('ui.edit_channels'))}</a></p>
-<h2>{e(t('ui.library'))}</h2><p>{e(summary)}</p>
+<h2>{e(t('ui.library'))}</h2><p>{summary}</p>
 <form method=post action="/api/library/scan" onsubmit="fetch(this.action,{{method:'POST'}}).then(()=>location.reload());return false">
 <button>{e(t('ui.scan'))}</button></form>
 {status_html}

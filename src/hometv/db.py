@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS media (
     rating          REAL,
     sidecar_sig     TEXT,
     bitrate_kbps    INTEGER,
+    fingerprint     TEXT,
     error           TEXT,
     scanned_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -67,7 +68,7 @@ COLUMNS = [
     "series", "season", "episode", "year", "duration", "width", "height",
     "display_aspect", "aspect", "video_codec", "fps", "color_primaries",
     "color_transfer", "color_space", "color_range", "color_standard", "hdr",
-    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "nfo_tags", "poster", "rating", "sidecar_sig", "bitrate_kbps", "error",
+    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "nfo_tags", "poster", "rating", "sidecar_sig", "bitrate_kbps", "fingerprint", "error",
 ]
 
 # Columns added after the first release: name -> SQL type.
@@ -82,7 +83,10 @@ _MIGRATIONS = {
     "rating": "REAL",
     "sidecar_sig": "TEXT",
     "bitrate_kbps": "INTEGER",
+    "fingerprint": "TEXT",
 }
+# New columns the scanner fills on its own, without probing every file again.
+_NO_REPROBE = {"fingerprint"}
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
@@ -103,8 +107,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     with conn:
         for column in missing:
             conn.execute(f"ALTER TABLE media ADD COLUMN {column} {_MIGRATIONS[column]}")
-        # Force a re-probe so the new columns get filled.
-        conn.execute("UPDATE media SET mtime = -1")
+        if set(missing) - _NO_REPROBE:
+            # Force a re-probe so the new columns get filled.
+            conn.execute("UPDATE media SET mtime = -1")
 
 
 @contextmanager
@@ -119,6 +124,14 @@ def known_files(conn: sqlite3.Connection) -> dict[str, tuple[int, float]]:
 
 def sidecar_signatures(conn: sqlite3.Connection) -> dict[str, str | None]:
     return {r["path"]: r["sidecar_sig"] for r in conn.execute("SELECT path, sidecar_sig FROM media")}
+
+
+def missing_fingerprints(conn: sqlite3.Connection) -> list[tuple[str, int]]:
+    return [(r["path"], r["size"]) for r in conn.execute("SELECT path, size FROM media WHERE fingerprint IS NULL")]
+
+
+def set_fingerprint(conn: sqlite3.Connection, path: str, value: str | None) -> None:
+    conn.execute("UPDATE media SET fingerprint = ? WHERE path = ?", (value or "", path))
 
 
 def get_media(conn: sqlite3.Connection, media_id: int) -> dict | None:

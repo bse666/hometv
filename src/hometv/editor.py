@@ -33,7 +33,7 @@ LABEL_KEYS = [
     "br_commercials", "br_commercials_help", "br_count", "br_fill", "br_fill_off", "br_fillers", "br_fillers_help",
     "from_template", "br_template", "br_template_pick",
     "requests", "rotation", "rotation_help", "sec_basics", "sec_content", "sec_rotation", "side_global", "side_channels",
-    "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "weights", "weights_help", "add_weight", "weight",
+    "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "no_repeat_across_hours", "duplicates", "dup_skip", "dup_keep", "across_help", "weights", "weights_help", "add_weight", "weight",
 ]
 
 
@@ -344,7 +344,7 @@ function channelHtml(ci) {
   const sel_ = (k, options) => `<div><label>${esc(L[k])}</label>${select(options, ch[k], `data-act=prop data-c=${ci} data-k=${k}`)}</div>`;
   const count = (label, n) => `${label}: ${n}`;
   const brSum = {default: L.br_default, off: L.br_off, own: L.br_own}[m.br.mode];
-  const rotSum = [ch.no_repeat_hours ? `${ch.no_repeat_hours} h` : '', ch.max_in_a_row ? `max ${ch.max_in_a_row}` : '', m.weights.length ? count(L.weights, m.weights.length) : ''].filter(Boolean).join(' · ');
+  const rotSum = [ch.no_repeat_hours ? `${ch.no_repeat_hours} h` : '', ch.max_in_a_row ? `max ${ch.max_in_a_row}` : '', ch.no_repeat_across_hours !== undefined ? `⇄ ${ch.no_repeat_across_hours} h` : '', ch.duplicates === 'keep' ? L.dup_keep : '', m.weights.length ? count(L.weights, m.weights.length) : ''].filter(Boolean).join(' · ');
   const tcSum = m.tc.raw.default ? L['mode_' + m.tc.raw.default] : L.sum_global;
   return `<div class=chead id=chead>${chead(ci)}</div>` +
     section('basics', L.sec_basics, [ch.group, ch.format].filter(Boolean).join(' · '), `<div class=grid>${inp('number', 'number')}${inp('name')}${inp('group')}
@@ -371,6 +371,9 @@ function channelHtml(ci) {
       ${m.br.mode === 'own' ? breaksHtml(`c${ci}.br`, m.br) : ''}`) +
     section('rotation', L.sec_rotation, rotSum, `<h3>${esc(L.rotation)}</h3><p class="muted small">${esc(L.rotation_help)}</p>
       <div class=grid>${inp('no_repeat_hours', 'number')}${inp('max_in_a_row', 'number')}</div>
+      <p class="muted small">${esc(L.across_help)}</p>
+      <div class=grid>${inp('no_repeat_across_hours', 'number')}
+        ${sel_('duplicates', [['', L.default], ['skip', L.dup_skip], ['keep', L.dup_keep]])}</div>
       <h3>${esc(L.weights)}</h3><p class="muted small">${esc(L.weights_help)}</p>
       ${m.weights.map((w, wi) => `<div class=block>` + w.conds.map((c, i) => (i ? `<div class=sep>${esc(L.and)}</div>` : '') + condRow(`c${ci}.weights.${wi}.conds`, c, i)).join('') +
         `<button class=small data-act=addcond data-path="c${ci}.weights.${wi}.conds">+ ${esc(L.add_condition)}</button>
@@ -422,7 +425,7 @@ function handle(ev, click) {
   if (act === 'prop') {
     const ch = model[d.c].raw;
     if (val === '') delete ch[d.k];
-    else if (d.k === 'number' || d.k === 'no_repeat_hours' || d.k === 'max_in_a_row') ch[d.k] = Number(val);
+    else if (d.k === 'number' || d.k === 'no_repeat_hours' || d.k === 'max_in_a_row' || d.k === 'no_repeat_across_hours') ch[d.k] = Number(val);
     else if (d.k === 'osd' || d.k === 'requests') ch[d.k] = val === 'true';
     else if (d.k === 'audio_language' || d.k === 'subtitles') { const v = val.split(',').map(s => s.trim()).filter(Boolean); ch[d.k] = v.length === 1 ? v[0] : v; }
     else ch[d.k] = val;
