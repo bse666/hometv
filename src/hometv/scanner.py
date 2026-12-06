@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import db
+from .duplicates import fingerprint
 from .metadata import external_subtitles, find_sidecars, read_metadata
 from .naming import parse_path
 from .probe import ProbeError, probe
@@ -59,6 +60,7 @@ def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str,
     }
     sidecars = sidecars or find_sidecars(path, root)
     record["sidecar_sig"] = sidecars.signature()
+    record["fingerprint"] = fingerprint(path, size) or ""
     md = read_metadata(sidecars)
     # NFO values win over what the file name suggests.
     for key in ("title", "series", "season", "episode", "year"):
@@ -133,6 +135,16 @@ def _scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str, workers:
             if record["error"]:
                 result.failed += 1
                 log.warning("could not read %s: %s", record["path"], record["error"])
+
+    # Libraries from before duplicate detection: fingerprint without re-probing.
+    missing = [(p, size) for p, size in db.missing_fingerprints(conn) if p in seen]
+    if missing:
+        log.info("fingerprinting %d files for duplicate detection", len(missing))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            prints = list(pool.map(lambda ps: fingerprint(ps[0], ps[1]), missing))
+        with db.transaction(conn):
+            for (p, _), fp in zip(missing, prints):
+                db.set_fingerprint(conn, p, fp)
 
     # Only forget files below roots that still hold videos, so a missing
     # or unmounted share does not wipe the library.

@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import math
 import os
 import random
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from functools import lru_cache
-from typing import Iterator
+from typing import Callable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .breaks import expand, merge_programs
@@ -55,31 +56,53 @@ class Slot:
 
 
 WINDOW = 300  # candidates looked at per pick when spacing out repeats
+EDF_WINDOW = 60  # further candidates checked for urgency once one fits
+HORIZON = 3 * 3600.0  # a video is urgent when another channel blocks it this soon
 
 
-def space_out(items: list[Item], gap: float, max_in_a_row: int, history: dict[int, float] | None = None) -> list[Item]:
+def space_out(items: list[Item], gap: float, max_in_a_row: int, history: dict[int, float] | None = None,
+              conflict: Callable[[Item, float], bool] | None = None) -> list[Item]:
     """Reorder so the same video is not repeated within ``gap`` seconds and
     no series runs more than ``max_in_a_row`` times back to back.
 
     Greedy and best effort: when nothing fits (tiny channels), the video
     that aired longest ago goes next. ``history`` maps media ids to when
     they last ended, relative to the start of ``items`` (negative = before).
+    ``conflict(item, t)`` says whether a video starting ``t`` seconds into
+    ``items`` would clash with another channel; such videos are put off.
     """
     remaining = list(items)
     last = dict(history or {})
+    check = getattr(conflict, "check", None)
+    if conflict is not None and check is None:
+        check = lambda it, t: None if conflict(it, t) else math.inf  # noqa: E731
+    horizon = HORIZON
     out: list[Item] = []
     t = 0.0
     run_series, run_len = None, 0
     while remaining:
         pick, best, best_score = None, 0, None
+        urgent, edf_end = None, WINDOW
         for idx, it in enumerate(remaining[:WINDOW]):
+            if idx >= edf_end:
+                break
             ended = last.get(it.media_id)
             gap_ok = gap <= 0 or ended is None or t - ended >= gap
             row_ok = max_in_a_row <= 0 or not it.series or it.series != run_series or run_len < max_in_a_row
-            if gap_ok and row_ok:
-                pick = idx
-                break
-            score = (row_ok, -(ended if ended is not None else -1e18))
+            left = check(it, t) if check else math.inf
+            free = left is not None
+            if gap_ok and row_ok and free:
+                if not check:
+                    pick = idx
+                    break
+                # Earliest deadline first for videos that are about to be
+                # blocked by another channel (looking a bit further ahead).
+                if pick is None:
+                    pick, edf_end = idx, idx + EDF_WINDOW
+                if left < horizon and (urgent is None or left < urgent):
+                    urgent, pick = left, idx
+                continue
+            score = (free, row_ok, -(ended if ended is not None else -1e18))
             if best_score is None or score > best_score:
                 best, best_score = idx, score
         it = remaining.pop(best if pick is None else pick)
@@ -91,7 +114,46 @@ def space_out(items: list[Item], gap: float, max_in_a_row: int, history: dict[in
     return out
 
 
-def _fix_head(items: list[Item], history: dict[int, float], gap: float) -> list[Item]:
+def _repair(items: list[Item], conflict: Callable[[Item, float], bool], gap: float, max_in_a_row: int) -> list[Item]:
+    """Second pass after :func:`space_out`: a video that still clashes with
+    another channel (usually near the end of the loop, where the greedy
+    pass runs out of choices) swaps places with a video of about the same
+    length from elsewhere in the loop, when both fit there."""
+    items = list(items)
+    starts = list(itertools.accumulate((it.duration for it in items), initial=0.0))[:-1]
+
+    def own_ok(it: Item, pos: int, skip: int) -> bool:
+        if gap > 0 and any(k != skip and k != pos and x.media_id == it.media_id and abs(starts[k] - starts[pos]) < gap
+                           for k, x in enumerate(items)):
+            return False
+        if max_in_a_row > 0 and it.series:
+            run, k = 1, pos - 1
+            while k >= 0 and items[k].series == it.series and k != skip:
+                run, k = run + 1, k - 1
+            k = pos + 1
+            while k < len(items) and items[k].series == it.series and k != skip:
+                run, k = run + 1, k + 1
+            if run > max_in_a_row:
+                return False
+        return True
+
+    for i, it in enumerate(items):
+        if not conflict(it, starts[i]):
+            continue
+        for j, other in enumerate(items):
+            if j == i or other.content == it.content or abs(other.duration - it.duration) > 120:
+                continue
+            if conflict(other, starts[i]) or conflict(it, starts[j]):
+                continue
+            if not (own_ok(other, i, j) and own_ok(it, j, i)):
+                continue
+            items[i], items[j] = other, it
+            break
+    return items
+
+
+def _fix_head(items: list[Item], history: dict[int, float], gap: float,
+              conflict: Callable[[Item, float], bool] | None = None) -> list[Item]:
     """Move videos that would repeat right after the previous loop away from
     the start, swapping them with videos from the middle of the loop. The
     end of the loop stays as it is, so the next loop's check stays valid."""
@@ -121,6 +183,8 @@ def _fix_head(items: list[Item], history: dict[int, float], gap: float) -> list[
                 # The moved video must not land next to another airing of itself.
                 if any(x.media_id == it.media_id and abs(st[k] - st[j]) < gap for k, x in enumerate(items)):
                     continue
+                if conflict is not None and (conflict(other, st[i]) or conflict(it, st[j])):
+                    continue
                 items[i], items[j] = other, it
                 st = starts()
                 break
@@ -142,19 +206,74 @@ class Playlist:
         self.max_in_a_row = max(0, max_in_a_row)
         self.breaks = breaks
         self.cycle_length = sum(it.duration for it in expand(items, breaks, seed, 0))
+        # Set by avoid(): other channels' airings to keep away from.
+        self.clock: Callable[[float], float] | None = None
+        self.busy: "Airings | None" = None
+        self.across = 0.0
+        self._reset()
+
+    def _reset(self) -> None:
         self._cycle = lru_cache(maxsize=8)(self._build_cycle)
         self._base = lru_cache(maxsize=8)(self._build_base)
+
+    def avoid(self, clock: Callable[[float], float], busy, gap: float) -> None:
+        """Keep this playlist's videos away from airings elsewhere.
+
+        ``clock`` turns the playlist's virtual time into real time,
+        ``busy`` holds the other channels' airings, and ``gap`` is the
+        distance to keep (seconds).
+        Only shuffled playlists can move videos around; reordering a loop
+        never changes its length, so the schedule stays a pure function of
+        the clock.
+        """
+        if self.order != "shuffle" or gap <= 0:
+            return
+        self.clock, self.busy, self.across = clock, busy, gap
+        self._reset()
+
+    @property
+    def avoiding(self) -> bool:
+        return self.busy is not None
 
     @property
     def spaced(self) -> bool:
         return self.order == "shuffle" and (self.gap > 0 or self.max_in_a_row > 0)
 
+    def _conflict(self, cycle: int) -> Callable[[Item, float], bool]:
+        length = self.cycle_length
+        v0 = cycle * length
+        programs = sum(it.duration for it in self.items)
+        scale = length / programs if programs else 1.0  # room for breaks
+        gap = self.across
+        airings = self.busy
+        memo: list = [None, 0.0]
+
+        def at(t: float) -> float:
+            if memo[0] != t:
+                memo[0], memo[1] = t, self.clock(v0 + t * scale)
+            return memo[1]
+
+        def check(it: Item, t: float) -> float | None:
+            """None = clashes with another channel; else the seconds left
+            before another channel blocks it (inf = no hurry)."""
+            start = at(t)
+            return airings.check(it.content, start, start + it.duration * scale, gap)
+
+        def conflict(it: Item, t: float) -> bool:
+            return check(it, t) is None
+
+        conflict.check = check  # type: ignore[attr-defined]
+        return conflict
+
     def _build_base(self, cycle: int) -> list[Item]:
         items = list(self.items)
         if self.order == "shuffle":
             random.Random(f"{self.seed}:{cycle}").shuffle(items)
-            if self.spaced:
-                items = space_out(items, self.gap, self.max_in_a_row)
+            if self.spaced or self.avoiding:
+                conflict = self._conflict(cycle) if self.avoiding else None
+                items = space_out(items, self.gap, self.max_in_a_row, conflict=conflict)
+                if conflict is not None:
+                    items = _repair(items, conflict, self.gap, self.max_in_a_row)
         return items
 
     def _build_cycle(self, cycle: int) -> tuple[list[Item], list[float]]:
@@ -168,7 +287,7 @@ class Playlist:
                 t += it.duration
                 if t > self.gap:
                     break
-            items = _fix_head(items, history, self.gap)
+            items = _fix_head(items, history, self.gap, self._conflict(cycle) if self.avoiding else None)
         items = expand(items, self.breaks, self.seed, cycle)
         starts = list(itertools.accumulate((it.duration for it in items), initial=0.0))[:-1]
         return items, starts
@@ -206,6 +325,20 @@ class Schedule:
                                  getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0),
                                  getattr(channel, "breaks", None))
         self.cycle_length = self.playlist.cycle_length
+        self.playlists = [self.playlist]
+
+    @property
+    def adapts(self) -> bool:
+        """Whether the order of programs can bend around other channels."""
+        return any(p.order == "shuffle" for p in self.playlists)
+
+    def real_time(self, segment: int, v: float) -> float:
+        """Real time at which playlist ``segment`` reaches virtual time ``v``."""
+        return self.epoch + v
+
+    def avoid(self, busy, gap: float) -> None:
+        for n, p in enumerate(self.playlists):
+            p.avoid(lambda v, n=n: self.real_time(n, v), busy, gap)
 
     def at(self, now: float) -> Slot:
         return next(self.iter_from(now))
@@ -280,6 +413,21 @@ class BlockSchedule(Schedule):
         for s, e, seg in self.windows:
             self.daily_seconds[seg] += (e - s) * 60.0
 
+    def real_time(self, segment: int, v: float) -> float:
+        per_day = self.daily_seconds[segment]
+        if per_day <= 0:
+            return self.epoch
+        days = int(v // per_day)
+        d = EPOCH_DATE + timedelta(days=days)
+        last = self._day_start(d)
+        for seg, ws, we, vbase in self._windows_of_day(d):
+            if seg != segment:
+                continue
+            if v < vbase + (we - ws):
+                return ws + max(0.0, v - vbase)
+            last = we
+        return last
+
     def _day_start(self, d: date) -> float:
         return datetime.combine(d, dtime(0), self.tz).timestamp()
 
@@ -324,3 +472,57 @@ class BlockSchedule(Schedule):
 
 def make_schedule(channel: Channel, epoch: float = DEFAULT_EPOCH, tz=None) -> Schedule:
     return BlockSchedule(channel, epoch, tz) if channel.blocks else Schedule(channel, epoch)
+
+
+def coordinate(schedules: list[Schedule]) -> None:
+    """Keep the same video off two channels at the same time.
+
+    Channels whose order cannot bend (interleave, sequential) go first,
+    then shuffled channels by number. Each shuffled channel steers its
+    videos clear of everything before it, by its ``no_repeat_across_hours``
+    (copies of the same file under other paths count as the same video).
+    Best effort: when a channel has nothing else left to play, it repeats.
+    """
+    ordered = sorted(schedules, key=lambda s: (s.adapts, s.channel.number))
+    for n, sched in enumerate(ordered):
+        gap = float(getattr(sched.channel, "no_repeat_across_hours", 0.0) or 0.0) * 3600
+        if n == 0 or gap <= 0 or not sched.adapts:
+            continue
+        sched.avoid(Airings(ordered[:n], gap), gap)
+
+
+class Airings:
+    """What other channels air when, looked up in cached time buckets."""
+
+    BUCKET = 6 * 3600.0
+    REACH = 6 * 3600.0  # programs up to this long are checked over their whole length
+
+    def __init__(self, schedules: list[Schedule], gap: float):
+        self.schedules = schedules
+        self.gap = gap
+        self._bucket = lru_cache(maxsize=512)(self._build)
+
+    def _build(self, b: int) -> dict[int, tuple[list[float], list[float]]]:
+        lo, hi = b * self.BUCKET - self.gap, (b + 1) * self.BUCKET + self.REACH + self.gap
+        spans: dict[int, list[tuple[float, float]]] = {}
+        for sched in self.schedules:
+            for slot in sched.iter_from(lo):
+                if slot.start >= hi:
+                    break
+                if getattr(slot.item, "kind", "program") == "program":
+                    spans.setdefault(slot.item.content, []).append((slot.start, slot.end))
+        # Start times and the running maximum of end times, for bisecting.
+        return {c: ([a for a, _ in sorted(v)], list(itertools.accumulate((e for _, e in sorted(v)), max)))
+                for c, v in spans.items()}
+
+    def check(self, content: int, start: float, end: float, gap: float) -> float | None:
+        """None = ``content`` airs elsewhere within ``gap`` of [start, end);
+        else seconds left before it does (inf = not soon)."""
+        found = self._bucket(int(start // self.BUCKET)).get(content)
+        if found is None:
+            return math.inf
+        starts, ends = found
+        i = bisect.bisect_left(starts, end + gap)
+        if i and ends[i - 1] > start - gap:
+            return None
+        return starts[i] - gap - end if i < len(starts) else math.inf

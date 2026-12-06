@@ -27,6 +27,9 @@ log = logging.getLogger(__name__)
 ORDERS = {"interleave", "sequential", "shuffle"}
 RESUMES = {"continuous", "random", "program_start"}
 FORMATS = {"auto", "16:9", "4:3"}
+DUPLICATES = {"skip", "keep"}
+# The same video is not shown on two channels within this many hours.
+DEFAULT_ACROSS_HOURS = 3.0
 RULE_FIELDS = {
     "category", "tag", "series", "title", "path", "genre", "aspect", "color_standard",
     "hdr", "interlaced", "year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
@@ -89,6 +92,13 @@ EXAMPLE_CONFIG = """\
 #            again within this many hours (best effort on small channels)
 #   max_in_a_row     random order only: at most this many episodes of one
 #            series back to back
+#   no_repeat_across_hours  random order only: keep a video this many hours
+#            away from the same video on other channels (default 3, 0 = off).
+#            Channels in interleave/sequential order keep their order and
+#            the shuffled ones plan around them.
+#   duplicates  skip (default) = play one copy of a video that exists
+#            several times (same episode/film or identical file under
+#            other paths; the best picture wins), keep = play every copy
 #   weights  matching videos come up several times per loop (1-10):
 #              weights: [{when: {series: "The Simpsons"}, weight: 3}]
 #   breaks   idents/commercials/fillers for this channel (replaces the
@@ -210,6 +220,12 @@ class Item:
     bitrate_kbps: int | None = None
     tags: tuple[str, ...] = ()
     kind: str = "program"  # program, ident, commercial or filler
+    # Same id for copies of the same video under different paths (see duplicates.py).
+    content_id: int | None = None
+
+    @property
+    def content(self) -> int:
+        return self.content_id if self.content_id is not None else self.media_id
 
     @property
     def container(self) -> str:
@@ -240,6 +256,7 @@ class Item:
             plot=m.get("plot"), genres=tuple(m.get("genres") or ()), poster=m.get("poster"), rating=m.get("rating"),
             video_codec=m.get("video_codec"), bitrate_kbps=m.get("bitrate_kbps"),
             tags=tuple(m.get("tags") or ()) + tuple(m.get("nfo_tags") or ()),
+            content_id=m.get("content_id"),
         )
 
     @property
@@ -305,6 +322,7 @@ class Channel:
     max_in_a_row: int = 0  # at most this many episodes of one series back to back (shuffle); 0 = no limit
     breaks: Any = None  # breaks.BreakPlan or None
     requests: bool = False  # viewers can order videos for a time (request channel)
+    no_repeat_across_hours: float = 0.0  # keep away from the same video on other channels
 
     @property
     def id(self) -> str:
@@ -339,6 +357,8 @@ class ChannelSpec:
     max_in_a_row: int = 0
     breaks: Any = None  # breaks.BreakSpec (OFF = off) or None = defaults
     requests: bool = False
+    no_repeat_across_hours: float = DEFAULT_ACROSS_HOURS
+    duplicates: str = "skip"
 
 
 def parse_time(value: Any, where: str) -> int:
@@ -553,6 +573,11 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
                                      f"{where} max_in_a_row", 0, 100)),
             breaks=parse_breaks(raw["breaks"], f"{where} breaks") if "breaks" in raw else default_breaks,
             requests=bool(raw.get("requests", False)),
+            no_repeat_across_hours=_number(
+                raw.get("no_repeat_across_hours", defaults.get("no_repeat_across_hours", DEFAULT_ACROSS_HOURS)),
+                f"{where} no_repeat_across_hours", 0, 24 * 7),
+            duplicates=_choice(raw.get("duplicates", defaults.get("duplicates", "skip")), DUPLICATES,
+                               f"{where} duplicates"),
         ))
     return specs
 
@@ -567,6 +592,13 @@ def _number(value: Any, where: str, low: float, high: float) -> float:
     if not low <= number <= high:
         raise ConfigError(f"{where}: must be between {low:g} and {high:g}")
     return number
+
+
+def _choice(value: Any, allowed: set[str], where: str) -> str:
+    value = str(value).strip().lower()
+    if value not in allowed:
+        raise ConfigError(f"{where}: must be one of {sorted(allowed)}")
+    return value
 
 
 def _weights(raw: Any, where: str) -> list[tuple[dict, int]]:
@@ -644,8 +676,9 @@ def order_items(items: list[Item], order: str, weights: dict[int, int] | None = 
 
 def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
     from .breaks import make_plan
+    from .duplicates import mark_duplicates, one_copy_each
 
-    playable = [m for m in media if not m.get("error") and (m.get("duration") or 0) >= 1]
+    playable = mark_duplicates([m for m in media if not m.get("error") and (m.get("duration") or 0) >= 1])
     channels = []
     for spec in sorted(specs, key=lambda s: s.number):
         break_rules = spec.breaks.rules if spec.breaks else []
@@ -654,6 +687,8 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
             if any(matches(r, m) for r in spec.include) and not any(matches(r, m) for r in spec.exclude)
             and not any(matches(r, m) for r in break_rules)  # break clips are not programs here
         ]
+        if spec.duplicates == "skip":
+            chosen = one_copy_each(chosen)
         if not chosen:
             log.warning("channel %s (%s) has no matching videos, skipping", spec.number, spec.name)
             continue
@@ -682,6 +717,8 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
                         and not any(matches(r, m) for r in break_rules)]
             else:  # no own rules: the channel's content, filtered by the block's excludes
                 rows = [m for m in chosen if not any(matches(r, m) for r in bs.exclude)]
+            if spec.duplicates == "skip":
+                rows = one_copy_each(rows)
             if not rows:
                 log.warning("channel %s: block %s has no matching videos, skipping", spec.number, bs.name or bs.start)
                 continue
@@ -695,6 +732,7 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
             resume=spec.resume, blocks=blocks, transcode=spec.transcode, sequence=sequence,
             no_repeat_hours=spec.no_repeat_hours, max_in_a_row=spec.max_in_a_row,
             breaks=make_plan(spec.breaks, playable), requests=spec.requests,
+            no_repeat_across_hours=spec.no_repeat_across_hours,
         ))
     return channels
 
