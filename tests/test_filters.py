@@ -74,6 +74,6 @@ def test_config_validation():
     ok = "channels:\n- number: 1\n  include: [{filename_regex: 'S0\\\\dE', file_date_from: 2024-06-01, kind: movie}]\n"
     assert parse_config(ok)[0].include[0]["kind"] == "movie"
     for bad in ("{path_regex: '(unclosed'}", "{file_date_from: 'last week'}", "{kind: documentary}",
-                "{season_from: two}"):
+                "{season_from: two}", "{path_regex: '" + "a" * 400 + "'}"):
         with pytest.raises(ConfigError):
             parse_config(f"channels:\n- number: 1\n  include: [{bad}]\n")

@@ -24,6 +24,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import regex
 import yaml
 
 log = logging.getLogger(__name__)
@@ -445,9 +446,25 @@ def effective_year(m: dict) -> int | None:
     return None
 
 
+MAX_REGEX = 300  # characters
+REGEX_TIMEOUT = 0.05  # seconds per file; a runaway pattern counts as "no match"
+
+
 @lru_cache(maxsize=256)
-def _regex(pattern: str) -> re.Pattern:
-    return re.compile(pattern, re.IGNORECASE)
+def _regex(pattern: str):
+    """Rule patterns come from the config/editor, so they run in the ``regex``
+    module with a time limit instead of ``re`` (no catastrophic backtracking)."""
+    if len(pattern) > MAX_REGEX:
+        raise ValueError(f"longer than {MAX_REGEX} characters")
+    return regex.compile(pattern, regex.IGNORECASE)
+
+
+def _regex_search(pattern: str, text: str) -> bool:
+    try:
+        return _regex(pattern).search(text, timeout=REGEX_TIMEOUT) is not None
+    except TimeoutError:
+        log.warning("regular expression %r took too long on %r, treated as no match", pattern, text)
+        return False
 
 
 def _date(value: Any) -> float:
@@ -508,7 +525,7 @@ def _field_match(key: str, want: Any, m: dict) -> bool:
         return _text_match(want, [PurePosixPath(relpath).name])
     if key in {"path_regex", "filename_regex"}:
         text = relpath if key == "path_regex" else PurePosixPath(relpath).name
-        return any(_regex(str(p)).search(text) for p in _as_list(want))
+        return any(_regex_search(str(p), text) for p in _as_list(want))
     if key == "kind":
         episode = m.get("episode") is not None or bool(m.get("series"))
         return ("episode" if episode else "movie") in [str(k).lower() for k in _as_list(want)]
@@ -594,7 +611,7 @@ def _check_rule(rule: Any, where: str) -> None:
             for p in _as_list(value):
                 try:
                     _regex(str(p))
-                except re.error as exc:
+                except (regex.error, ValueError) as exc:
                     raise ConfigError(f"{where}: {key} {p!r} is not a valid regular expression ({exc})") from exc
         elif key in {"file_date_from", "file_date_to"}:
             try:
