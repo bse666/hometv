@@ -191,12 +191,41 @@ include:
 | `aspect` | `4:3` or `16:9` as detected |
 | `color_standard` | `bt601`, `bt709`, `bt2020` |
 | `hdr`, `interlaced` | `true` / `false` |
-| `year_from`, `year_to` | year from the file name |
+| `year_from`, `year_to` | year from `.nfo`, else the file name, else the closest folder name (`Star Trek (1966)/Season 1/...`) |
 | `min_minutes`, `max_minutes` | running time |
 | `video_codec` | e.g. `h264`, `hevc`, `mpeg2video`, `av1` |
 | `container` | file type, e.g. `mkv`, `mp4`, `avi` |
 | `min_height`, `max_height` | picture height in pixels (2160 = 4K) |
 | `min_bitrate_kbps`, `max_bitrate_kbps` | overall bitrate of the file |
+
+Many files have no `.nfo` or other description. These fields only look at folders, file names and the file itself:
+
+| Rule field | Matches |
+|---|---|
+| `folder` | any folder in the path, including season folders, e.g. `Staffel*` |
+| `filename` | the file name with extension, e.g. `*German*.mkv` |
+| `path_regex`, `filename_regex` | regular expression, case-insensitive, matches anywhere, e.g. `720p\|1080p` |
+| `kind` | `episode` (series or episode number found) or `movie` |
+| `season_from`, `season_to`, `episode_from`, `episode_to` | from `S01E02`, `1x02` or `.nfo` |
+| `has_nfo` | `true` / `false`: has `.nfo` details (plot, genre or rating) |
+| `min_size_mb`, `max_size_mb` | file size |
+| `file_date_from`, `file_date_to` | file date, e.g. `2024-06-01` |
+| `newer_than_days`, `older_than_days` | file date relative to today ("recently added") |
+| `audio_language`, `subtitle_language` | has a track in this language, e.g. `[ger, deu]` |
+
+A field whose information is missing for a file (no season number, no year anywhere) does not match, so `not:` or `exclude` with such a field keeps those files. Combine them freely:
+
+```yaml
+  - number: 12
+    name: New arrivals
+    order: shuffle
+    include: [{newer_than_days: 30}]
+  - number: 13
+    name: Classic Trek, seasons 1-2
+    include: [{folder: "Star Trek (1966)", season_to: 2}]
+  - number: 14
+    name: German movies without info files
+    include: [{kind: movie, has_nfo: false, filename_regex: "german|deutsch"}]
 
 Per channel you can also set `audio_language`, `subtitles`, `osd` (see below) and `transcode` (see [Transcoding or passthrough](#transcoding-or-passthrough)). Orders: `interleave` rotates between series (episode 1 of A, episode 1 of B, episode 2 of A, ...); `sequential` plays the library in order; `shuffle` plays a new random order on every loop.
 
