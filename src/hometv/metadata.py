@@ -21,6 +21,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+MAX_NFO_BYTES = 2 * 1024 * 1024
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 SUBTITLE_EXTS = (".srt", ".ass", ".ssa", ".vtt")
 # Two/three-letter codes as used in "Movie.de.srt" / "Movie.ger.forced.srt".
@@ -122,9 +123,14 @@ def external_subtitles(video: Path, files: list[Path]) -> list[dict]:
 
 def _parse_xml(path: Path) -> ET.Element | None:
     try:
+        if path.stat().st_size > MAX_NFO_BYTES:
+            log.warning("%s is larger than %d bytes, ignored", path, MAX_NFO_BYTES)
+            return None
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    # Only the root element is parsed, so a DOCTYPE with entities in front of
+    # it (XXE, "billion laughs") is cut off and entity references fail.
     # Some NFO files append a URL line after the XML; cut to the root element.
     m = re.search(r"<(%s)\b.*?</\1>" % "|".join(_ROOTS), text, re.DOTALL)
     if not m:

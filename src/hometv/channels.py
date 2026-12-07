@@ -425,8 +425,10 @@ def _as_list(value: Any) -> list:
 
 
 def _text_match(patterns: Any, values: list[str | None]) -> bool:
-    values = [v.casefold() for v in values if v]
-    return any(fnmatch.fnmatchcase(v, str(p).casefold()) for p in _as_list(patterns) for v in values)
+    # fnmatch translates globs into atomic regular expressions (no
+    # catastrophic backtracking); long patterns are cut like regexes.
+    values = [v.casefold()[:MAX_MATCH_TEXT] for v in values if v]
+    return any(fnmatch.fnmatchcase(v, str(p).casefold()[:MAX_REGEX]) for p in _as_list(patterns) for v in values)
 
 
 GROUP_KEYS = {"all", "any", "not"}
@@ -447,6 +449,7 @@ def effective_year(m: dict) -> int | None:
 
 
 MAX_REGEX = 300  # characters
+MAX_MATCH_TEXT = 1000  # characters of a path a pattern is matched against
 REGEX_TIMEOUT = 0.05  # seconds per file; a runaway pattern counts as "no match"
 
 
@@ -459,11 +462,19 @@ def _regex(pattern: str):
     return regex.compile(pattern, regex.IGNORECASE)
 
 
+# Patterns that ran into the time limit once. They are not tried again,
+# so one bad pattern costs REGEX_TIMEOUT once instead of once per file.
+_SLOW_PATTERNS: set[str] = set()
+
+
 def _regex_search(pattern: str, text: str) -> bool:
+    if pattern in _SLOW_PATTERNS:
+        return False
     try:
-        return _regex(pattern).search(text, timeout=REGEX_TIMEOUT) is not None
+        return _regex(pattern).search(text[:MAX_MATCH_TEXT], timeout=REGEX_TIMEOUT) is not None
     except TimeoutError:
-        log.warning("regular expression %r took too long on %r, treated as no match", pattern, text)
+        _SLOW_PATTERNS.add(pattern)
+        log.warning("regular expression %r took too long on %r; it now matches nothing, simplify it", pattern, text)
         return False
 
 
@@ -642,6 +653,12 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
         raise ConfigError(f"invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError("top level must be a mapping with 'channels'")
+    from .security import check_size
+
+    try:
+        check_size(data)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
     from .templates import apply_templates
 
     data = apply_templates(data)

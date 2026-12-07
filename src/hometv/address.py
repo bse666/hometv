@@ -21,8 +21,11 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .security import valid_host
+
 log = logging.getLogger(__name__)
 
+PREFIX_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)*$")
 URL_RE = re.compile(r"^https?://[^\s/?#]+(:\d+)?(/[^\s?#]*)?$")
 
 
@@ -78,8 +81,10 @@ class AddressBook:
         if self.saved:
             return self.saved, "saved"
         host = (headers.get("x-forwarded-host") or "").split(",")[0].strip()
-        if host:
-            proto = (headers.get("x-forwarded-proto") or "http").split(",")[0].strip()
+        if host and valid_host(host):
+            proto = (headers.get("x-forwarded-proto") or "http").split(",")[0].strip().lower()
             prefix = (headers.get("x-forwarded-prefix") or "").rstrip("/")
+            if proto not in {"http", "https"} or not PREFIX_RE.match(prefix):
+                proto, prefix = "http", ""
             return f"{proto}://{host}{prefix}", "proxy"
         return fallback.rstrip("/"), "request"

@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
-from . import __version__, channels as channels_mod, db, duplicates, logbuffer, transcode
+from . import __version__, channels as channels_mod, db, duplicates, logbuffer, security, transcode
 from .channels import Channel, ConfigError
 from .config import Settings
 from .address import AddressBook, is_loopback
@@ -21,6 +23,7 @@ from .editor import render_editor
 from .guide import guide_data, render_guide, render_requests, window_start
 from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
+from .metadata import IMAGE_EXTS
 from .scanner import scan
 from .search import LibraryIndex
 from .requests import RequestConflict, RequestError, RequestSchedule, RequestStore
@@ -108,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     logs = logbuffer.install()
     addresses = AddressBook(settings.data_dir, settings.base_url)
     state = {"last_scan": None, "scanning": 0}
+    media_roots = {Path(os.path.abspath(r)) for r in settings.media_dirs} | {r.resolve() for r in settings.media_dirs}
 
     try:
         (settings.data_dir / "channels.example.yaml").write_text(channels_mod.EXAMPLE_CONFIG, encoding="utf-8")
@@ -150,6 +154,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn.close()
 
     app = FastAPI(title="HomeTV", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        security.GuardMiddleware,
+        allowed_hosts=lambda: security.allowed_from(settings.allowed_hosts, addresses.env_url, addresses.saved),
+    )
 
     def base_url(request: Request) -> str:
         return addresses.resolve(request.headers, str(request.base_url))[0]
@@ -263,7 +271,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = m and m.get("poster")
         if not path or path.startswith(("http://", "https://")):
             raise HTTPException(404, "no local poster")
-        return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
+        # Only image files inside a media folder, whatever the database says.
+        # (Symlinks inside a media folder may point elsewhere, as the scanner
+        # follows them too; ".." is normalised away first.)
+        local = Path(os.path.normpath(os.path.abspath(path)))
+        if local.suffix.lower() not in IMAGE_EXTS or not any(local.is_relative_to(r) for r in media_roots) \
+                or not local.is_file():
+            raise HTTPException(404, "no local poster")
+        return FileResponse(local, headers={"Cache-Control": "max-age=86400"})
 
     @app.get("/stream/{number:int}.ts")
     @app.get("/stream/{number:int}")
@@ -351,6 +366,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             data = yaml.safe_load(text) or {}
             if not isinstance(data, dict):
                 raise ValueError("top level must be a mapping with 'channels'")
+            security.check_size(data)
         except (yaml.YAMLError, ValueError) as exc:
             return {"ok": False, "error": str(exc), "data": None}
         return {"ok": True, "error": None, "data": data}

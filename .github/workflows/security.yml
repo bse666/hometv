@@ -7,10 +7,18 @@ on:
     # Monday 04:00 UTC, one hour after the weekly image rebuild in CI.
     - cron: "0 4 * * 1"
   workflow_dispatch:
+  # CodeQL also runs on main, so the Security tab shows the state of the
+  # default branch (and closes alerts that a merged fix resolved).
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - .github/workflows/security.yml
   pull_request:
     paths:
       - pyproject.toml
       - Dockerfile
+      - "src/**"
       - .github/workflows/security.yml
 
 permissions:
@@ -19,6 +27,7 @@ permissions:
 jobs:
   python-deps:
     name: Python dependencies (pip-audit)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -38,6 +47,7 @@ jobs:
 
   image:
     name: Container image (Grype)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
