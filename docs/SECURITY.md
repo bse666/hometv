@@ -21,3 +21,9 @@ A running container picks up the new image on its next pull, for example via the
 ## Repository settings worth enabling
 
 Under **Settings > Code security**: *Dependabot alerts* and *Dependabot security updates*. These open pull requests for known vulnerabilities right away instead of waiting for Monday, and they are merged by the same auto-merge workflow.
+
+## Reporting a problem
+
+Open a [private security advisory](https://github.com/bse666/hometv/security/advisories/new) instead of a public issue. CodeQL also runs on every push to `main` that touches `src/`, so the Security tab shows the state of the default branch and closes alerts once a fix is merged.
+
+What the running service protects against (DNS rebinding, cross-site requests, oversized or explosive input) is described in the README under *Security*; the code is in `src/hometv/security.py`.

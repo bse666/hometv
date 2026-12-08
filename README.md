@@ -369,6 +369,7 @@ To add a language, copy [`src/hometv/locales/en.json`](src/hometv/locales/en.jso
 | `HOMETV_PORT` | `8410` | HTTP port |
 | `HOMETV_LANGUAGE` | `en` | `en`, `de`, or any added locale |
 | `HOMETV_BASE_URL` | *(automatic)* | address players use in the playlist and guide, e.g. `http://192.168.1.10:8410` (see below) |
+| `HOMETV_ALLOWED_HOSTS` | *(LAN names)* | extra host names the web page answers to, comma-separated, e.g. `tv.example.com,*.example.org`; `*` = any (see [Security](#security)) |
 | `HOMETV_SCAN_INTERVAL_MINUTES` | `60` | automatic rescans, `0` = only at start |
 | `HOMETV_SCAN_WORKERS` | `4` | parallel ffprobe calls |
 | `HOMETV_EPG_HOURS` | `48` | how far the program guide looks ahead |
@@ -388,6 +389,16 @@ To add a language, copy [`src/hometv/locales/en.json`](src/hometv/locales/en.jso
 | `HOMETV_AUTO_COPY_ABOVE_HEIGHT` | `1080` | `auto` passes through videos taller than this |
 
 CPU use: each channel that someone is watching needs one encoder. At the defaults (720p, `veryfast`) a current 4-core CPU handles several channels at once. On a weak CPU, try `HOMETV_X264_PRESET=ultrafast` or `HOMETV_OUTPUT_HEIGHT=576`. 4K sources are passed through by default because re-encoding them is by far the most expensive part.
+
+## Security
+
+HomeTV has no login: everyone on your home network can watch and change channels. It does refuse what a web page from *elsewhere* could try through the browser of someone at home:
+
+- **Unknown host names** (DNS rebinding) get `421`. Allowed are IP addresses, single names (`nas`, `truenas`), local names (`*.local`, `*.lan`, `*.home.arpa`, `*.fritz.box`, ...), the host of `HOMETV_BASE_URL` and of the address saved on the page. Behind a reverse proxy with a real domain, add it to `HOMETV_ALLOWED_HOSTS`.
+- **Changes from other sites** (POST/PUT/DELETE with a foreign `Origin`, or `Sec-Fetch-Site: cross-site`) get `403`. Players, `curl` and scripts are not affected.
+- Request bodies are limited to 2 MB, YAML that expands to a huge structure is refused, rule regexes run with a time limit, posters are only served from the media folders, and pages may not be framed by other sites.
+
+Do not expose HomeTV directly to the internet; put it behind a VPN or a reverse proxy with a login if you need it on the road. Report security problems as described in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## HTTP endpoints
 

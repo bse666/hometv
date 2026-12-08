@@ -11,7 +11,12 @@ from .schedule import Schedule
 
 
 def _attr(value: str) -> str:
-    return value.replace('"', "'").replace("\n", " ")
+    return _line(value).replace('"', "'")
+
+
+def _line(value: str) -> str:
+    """One playlist line: a name with a line break would add a fake entry."""
+    return " ".join(str(value).splitlines())
 
 
 def m3u(channels: list[Channel], base_url: str) -> str:
@@ -20,8 +25,8 @@ def m3u(channels: list[Channel], base_url: str) -> str:
     for ch in channels:
         group = ch.group or "HomeTV"
         lines.append(
-            f'#EXTINF:-1 tvg-id="{ch.id}" tvg-chno="{ch.number}" tvg-name="{_attr(ch.name)}" '
-            f'tvg-logo="{base}/logo/{ch.number}.svg" group-title="{_attr(group)}",{ch.name}'
+            f'#EXTINF:-1 tvg-id="{_attr(ch.id)}" tvg-chno="{ch.number}" tvg-name="{_attr(ch.name)}" '
+            f'tvg-logo="{base}/logo/{ch.number}.svg" group-title="{_attr(group)}",{_line(ch.name)}'
         )
         lines.append(f"{base}/stream/{ch.number}.ts")
     return "\n".join(lines) + "\n"

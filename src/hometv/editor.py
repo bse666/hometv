@@ -51,7 +51,7 @@ def render_editor(t: Translator, style: str) -> str:
               "modes": list(MODES), "presets": list(PRESETS), "builtin_profiles": BUILTIN_PROFILES,
               "templates": catalog(t)}
     page = PAGE.replace("__STYLE__", style).replace("__LANG__", html.escape(t.lang))
-    page = page.replace("__TITLE__", html.escape(labels["title"])).replace("__CONFIG__", json.dumps(config, ensure_ascii=False))
+    page = page.replace("__TITLE__", html.escape(labels["title"])).replace("__CONFIG__", json.dumps(config, ensure_ascii=False).replace("</", "<\\/"))
     return page
 
 

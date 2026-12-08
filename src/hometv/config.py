@@ -30,6 +30,9 @@ class Settings:
     language: str = "en"
     # Public address for links in the playlist; empty = taken from the request.
     base_url: str = ""
+    # Extra host names the web UI answers to (comma-separated, "*.example.com"
+    # allowed, "*" = any). LAN addresses always work; see security.py.
+    allowed_hosts: str = ""
     epg_hours: int = 48
     # Output picture and encoder (CPU-friendly defaults, no GPU needed).
     output_height: int = 720
@@ -77,6 +80,7 @@ class Settings:
             ffmpeg=env.get("HOMETV_FFMPEG", defaults.ffmpeg),
             language=env.get("HOMETV_LANGUAGE", defaults.language),
             base_url=env.get("HOMETV_BASE_URL", defaults.base_url),
+            allowed_hosts=env.get("HOMETV_ALLOWED_HOSTS", defaults.allowed_hosts),
             epg_hours=int(env.get("HOMETV_EPG_HOURS", defaults.epg_hours)),
             output_height=int(env.get("HOMETV_OUTPUT_HEIGHT", defaults.output_height)),
             output_fps=int(env.get("HOMETV_OUTPUT_FPS", defaults.output_fps)),
