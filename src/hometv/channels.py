@@ -30,6 +30,7 @@ import yaml
 log = logging.getLogger(__name__)
 
 ORDERS = {"interleave", "sequential", "shuffle"}
+TYPES = {"normal", "teletext"}
 RESUMES = {"continuous", "random", "program_start"}
 FORMATS = {"auto", "16:9", "4:3"}
 DUPLICATES = {"skip", "keep"}
@@ -131,6 +132,10 @@ EXAMPLE_CONFIG = """\
 #            top-level breaks section) or "off"
 #   effects  retro effects for this channel, laid over the top-level
 #            effects section key by key, or "off"
+#   type     normal (default) or teletext: info pages with now/next for
+#            every channel, tonight at 20:15 and the time; needs no
+#            include rules. Options: page_seconds (default 12) and
+#            show: [1, 2] (channels to list, default all)
 #   requests true = request channel: videos can be ordered for a time on
 #            the "Requests" web page; its own content plays in between
 #   transcode  per-channel transcoding, same keys as the top-level
@@ -256,7 +261,7 @@ class Item:
     video_codec: str | None = None
     bitrate_kbps: int | None = None
     tags: tuple[str, ...] = ()
-    kind: str = "program"  # program, ident, commercial, filler or off_air (test card)
+    kind: str = "program"  # program, ident, commercial, filler, off_air (test card) or teletext
     size: int = 0
     mtime: float = 0.0
     # Same id for copies of the same video under different paths (see duplicates.py).
@@ -367,6 +372,9 @@ class Channel:
     requests: bool = False  # viewers can order videos for a time (request channel)
     no_repeat_across_hours: float = 0.0  # keep away from the same video on other channels
     effects: Any = None  # effects.Effects or None
+    type: str = "normal"  # normal or teletext (info pages, see teletext.py)
+    page_seconds: float = 0.0  # teletext: seconds per page (0 = default)
+    teletext_show: tuple[int, ...] = ()  # teletext: channels to list (empty = all)
 
     @property
     def id(self) -> str:
@@ -404,6 +412,9 @@ class ChannelSpec:
     no_repeat_across_hours: float = DEFAULT_ACROSS_HOURS
     duplicates: str = "skip"
     effects: Any = None  # effects.Effects
+    type: str = "normal"
+    page_seconds: float = 0.0
+    teletext_show: tuple[int, ...] = ()
 
 
 def parse_time(value: Any, where: str) -> int:
@@ -704,9 +715,15 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
             raise ConfigError(f"{where}: format must be one of {sorted(FORMATS)}")
         if order not in ORDERS:
             raise ConfigError(f"{where}: order must be one of {sorted(ORDERS)}")
+        ch_type = _choice(raw.get("type", "normal"), TYPES, f"{where} type")
         include = _rules(raw.get("include"), f"{where} include")
-        if not include:
+        if not include and ch_type != "teletext":
             raise ConfigError(f"{where}: needs at least one include rule")
+        show = raw.get("show") or []
+        try:
+            show = tuple(int(n) for n in (show if isinstance(show, list) else [show]))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"{where} show: expected a list of channel numbers") from exc
         osd = raw.get("osd", defaults.get("osd"))
         resume = str(raw.get("resume", defaults.get("resume", "continuous")))
         if resume not in RESUMES:
@@ -752,6 +769,8 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
             duplicates=_choice(raw.get("duplicates", defaults.get("duplicates", "skip")), DUPLICATES,
                                f"{where} duplicates"),
             effects=parse_effects(merge_effects(default_effects, raw.get("effects")), f"{where} effects"),
+            type=ch_type, teletext_show=show,
+            page_seconds=_number(raw.get("page_seconds"), f"{where} page_seconds", 0, 600),
         ))
     return specs
 
@@ -854,6 +873,12 @@ def off_air_item(number: int, n: int, seconds: float, title: str) -> Item:
                 duration=seconds, kind="off_air")
 
 
+def teletext_item(number: int, title: str) -> Item:
+    """One hour of info pages; the loop repeats it forever."""
+    return Item(media_id=-(number * 100 + 99), path="", relpath=f"hometv:teletext/{number}", title=title,
+                duration=3600.0, kind="teletext")
+
+
 def build(specs: list[ChannelSpec], media: list[dict], off_air_title: str = "Off air") -> list[Channel]:
     from .breaks import make_plan
     from .duplicates import mark_duplicates, one_copy_each
@@ -861,6 +886,14 @@ def build(specs: list[ChannelSpec], media: list[dict], off_air_title: str = "Off
     playable = mark_duplicates([m for m in media if not m.get("error") and (m.get("duration") or 0) >= 1])
     channels = []
     for spec in sorted(specs, key=lambda s: s.number):
+        if spec.type == "teletext":
+            channels.append(Channel(
+                number=spec.number, name=spec.name, items=[teletext_item(spec.number, spec.name)],
+                format="16:9" if spec.format == "auto" else spec.format, order="sequential", group=spec.group,
+                resume="continuous", transcode=spec.transcode, no_repeat_across_hours=0.0,
+                effects=spec.effects, type="teletext", page_seconds=spec.page_seconds, teletext_show=spec.teletext_show,
+            ))
+            continue
         break_rules = spec.breaks.rules if spec.breaks else []
         chosen = [
             m for m in playable

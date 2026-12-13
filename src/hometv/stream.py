@@ -66,6 +66,12 @@ FONT_CANDIDATES = (
     "/Library/Fonts/Arial Bold.ttf",
     "C:/Windows/Fonts/arialbd.ttf",
 )
+MONO_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf",
+    "/Library/Fonts/Courier New Bold.ttf",
+    "C:/Windows/Fonts/courbd.ttf",
+)
 IMAGE_SUBTITLE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 
 
@@ -87,6 +93,10 @@ def has_encoder(ffmpeg: str, name: str) -> bool:
 
 def font_file() -> str | None:
     return next((f for f in FONT_CANDIDATES if Path(f).is_file()), None)
+
+
+def mono_font_file() -> str | None:
+    return next((f for f in MONO_FONT_CANDIDATES if Path(f).is_file()), None) or font_file()
 
 
 def _hw_test(ffmpeg: str, kind: str, device: str) -> bool:
@@ -356,6 +366,9 @@ def ffmpeg_command(
     ``decision`` says whether to transcode (optionally with a profile) or
     pass the video through; without one the video is transcoded.
     """
+    if item.kind == "teletext":
+        return teletext_command(channel=channel, length=length, ts_offset=ts_offset, profile=profile,
+                                ffmpeg=ffmpeg, burst=burst, workdir=workdir)
     if item.kind == "off_air":
         return test_card_command(channel=channel, length=length, ts_offset=ts_offset, profile=profile,
                                  ffmpeg=ffmpeg, burst=burst, workdir=workdir)
@@ -481,6 +494,28 @@ def test_card_command(*, channel: Channel, length: float, ts_offset: float, prof
                       ts_offset=ts_offset, profile=profile, ffmpeg=ffmpeg, burst=burst)
 
 
+def teletext_command(*, channel: Channel, length: float, ts_offset: float, profile: OutputProfile,
+                     ffmpeg: str = "ffmpeg", burst: float = 0.0, workdir: str | None = None) -> list[str]:
+    """Teletext pages on black; the text files are rewritten while it runs (see teletext.py)."""
+    from . import teletext
+
+    w, h = profile.size(channel.format)
+    size = teletext.fontsize(h)
+    top = max(0, int(h - size * 1.3 * 20) // 2)
+    chain = [f"drawbox=x=0:y={max(0, top - size // 4)}:w=iw:h={size + size // 2}:color=0x0000aa:t=fill"]
+    if workdir:
+        for colour in teletext.COLOURS:  # ffmpeg refuses to start without the files
+            path = Path(workdir) / f"tt_{colour}.txt"
+            if not path.exists():
+                path.write_text(" ", encoding="utf-8")
+        chain += teletext.drawtext_chain(workdir, mono_font_file(), size, top)
+    chain += ["format=yuv420p"] + ([_hw_upload(profile)] if _hw_upload(profile) else [])
+    inputs = ["-f", "lavfi", "-i", f"color=c=black:size={w}x{h}:rate={profile.fps}",
+              "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    return _generated(inputs, "[0:v]" + ",".join(chain) + "[vout]", channel=channel, length=length,
+                      ts_offset=ts_offset, profile=profile, ffmpeg=ffmpeg, burst=burst)
+
+
 def copy_command(
     item: Item, *, channel: Channel, offset: float, length: float, ts_offset: float,
     profile: OutputProfile, ffmpeg: str = "ffmpeg", burst: float = 0.0,
@@ -510,13 +545,14 @@ class ChannelStream:
     """One running encoder for a channel, fanned out to all its viewers."""
 
     def __init__(self, channel: Channel, schedule: Schedule, profile: OutputProfile, ffmpeg: str,
-                 idle_seconds: float = 5.0, clock=time.time):
+                 idle_seconds: float = 5.0, clock=time.time, teletext=None):
         self.channel = channel
         self.schedule = schedule
         self.profile = profile
         self.ffmpeg = ffmpeg
         self.idle_seconds = idle_seconds
         self.clock = clock
+        self.teletext = teletext  # teletext.Teletext for info channels
         self.viewers: set[asyncio.Queue] = set()
         self.task: asyncio.Task | None = None
         self.current: Slot | None = None
@@ -640,7 +676,15 @@ class ChannelStream:
                             show_logo=getattr(slot.item, "kind", "program") == "program",
                         )
                         started = time.monotonic()
-                        stopped, rc, err = await self._play(cmd)
+                        pager = None
+                        if slot.item.kind == "teletext":
+                            self._write_teletext(workdir)
+                            pager = asyncio.create_task(self._teletext_loop(workdir))
+                        try:
+                            stopped, rc, err = await self._play(cmd)
+                        finally:
+                            if pager:
+                                pager.cancel()
                         if stopped:
                             return
                         if self._reschedule:
@@ -691,6 +735,25 @@ class ChannelStream:
             self.viewers.clear()
             log.info("channel %s: encoder stopped", self.channel.number)
 
+    def _write_teletext(self, workdir: str) -> None:
+        from . import teletext
+
+        if self.teletext is None:
+            return
+        w, h = self.profile.size(self.channel.format)
+        size = teletext.fontsize(h)
+        seconds = getattr(self.channel, "page_seconds", 0) or teletext.DEFAULT_PAGE_SECONDS
+        try:
+            teletext.write_layers(workdir, self.teletext.frame(self.channel, self.clock(), teletext.grid(size, w),
+                                                               seconds, teletext.margin(size, w)))
+        except Exception:
+            log.exception("channel %s: teletext page failed", self.channel.number)
+
+    async def _teletext_loop(self, workdir: str) -> None:
+        while True:
+            await asyncio.sleep(1.0 - (time.time() % 1.0) + 0.02)  # just after each full second
+            await asyncio.to_thread(self._write_teletext, workdir)
+
     def reschedule(self) -> None:
         """Pick up a changed schedule right away instead of after the current video."""
         if self.running and self._proc and self._proc.returncode is None:
@@ -720,12 +783,13 @@ class StreamManager:
         if not shutil.which(ffmpeg):
             log.error("ffmpeg not found (%s); streams will not work", ffmpeg)
         self.streams: dict[int, ChannelStream] = {}
+        self.teletext = None  # teletext.Teletext, set by the app
 
     def get(self, channel: Channel, schedule: Schedule) -> ChannelStream:
         cs = self.streams.get(channel.number)
         # A channel whose content changed gets a fresh encoder once idle.
         if cs is None or (not cs.running and cs.schedule is not schedule):
-            cs = ChannelStream(channel, schedule, self.profile, self.ffmpeg)
+            cs = ChannelStream(channel, schedule, self.profile, self.ffmpeg, teletext=self.teletext)
             self.streams[channel.number] = cs
         return cs
 

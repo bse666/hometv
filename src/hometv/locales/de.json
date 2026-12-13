@@ -273,5 +273,25 @@
   "ui.editor.pos_top-right": "oben rechts",
   "ui.editor.pos_top-left": "oben links",
   "ui.editor.pos_bottom-right": "unten rechts",
-  "ui.editor.pos_bottom-left": "unten links"
+  "ui.editor.pos_bottom-left": "unten links",
+  "teletext.now_next": "Jetzt und danach",
+  "teletext.tonight": "Heute Abend",
+  "teletext.tomorrow": "Morgen Abend",
+  "teletext.no_channels": "Keine Sender vorhanden.",
+  "teletext.weekdays": [
+    "Mo",
+    "Di",
+    "Mi",
+    "Do",
+    "Fr",
+    "Sa",
+    "So"
+  ],
+  "template.channel.teletext": "HomeTV Text (Videotext)",
+  "ui.editor.type": "Art des Senders",
+  "ui.editor.type_normal": "Videos",
+  "ui.editor.type_teletext": "Videotext: Infoseiten",
+  "ui.editor.page_seconds": "Sekunden pro Seite",
+  "ui.editor.teletext_show": "Gezeigte Sender (Nummern, leer = alle)",
+  "ui.editor.teletext_help": "Ein Videotext-Sender braucht keine Videos: Er zeigt, was auf jedem Sender jetzt und danach läuft, das Programm um 20:15 und die Uhrzeit, Seite für Seite."
 }

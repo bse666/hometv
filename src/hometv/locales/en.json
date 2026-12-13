@@ -272,5 +272,25 @@
   "ui.editor.pos_top-right": "top right",
   "ui.editor.pos_top-left": "top left",
   "ui.editor.pos_bottom-right": "bottom right",
-  "ui.editor.pos_bottom-left": "bottom left"
+  "ui.editor.pos_bottom-left": "bottom left",
+  "teletext.now_next": "Now and next",
+  "teletext.tonight": "Tonight",
+  "teletext.tomorrow": "Tomorrow",
+  "teletext.no_channels": "No channels to show.",
+  "teletext.weekdays": [
+    "Mon",
+    "Tue",
+    "Wed",
+    "Thu",
+    "Fri",
+    "Sat",
+    "Sun"
+  ],
+  "template.channel.teletext": "HomeTV Text (info pages)",
+  "ui.editor.type": "Channel type",
+  "ui.editor.type_normal": "Videos",
+  "ui.editor.type_teletext": "Teletext: info pages",
+  "ui.editor.page_seconds": "Seconds per page",
+  "ui.editor.teletext_show": "Channels to list (numbers, empty = all)",
+  "ui.editor.teletext_help": "A teletext channel needs no videos: it shows what runs now and next on every channel, tonight's lineup at 20:15 and the time, page by page."
 }

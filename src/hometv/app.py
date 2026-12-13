@@ -28,6 +28,7 @@ from .scanner import scan, wait_idle
 from .search import LibraryIndex
 from .requests import RequestConflict, RequestError, RequestSchedule, RequestStore
 from .schedule import BlockSchedule, Schedule, coordinate, make_schedule
+from .teletext import Teletext
 from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
 
 log = logging.getLogger(__name__)
@@ -111,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         copy_above_height=settings.auto_copy_above_height,
     )
     streams = StreamManager(profile, settings.ffmpeg)
+    streams.teletext = Teletext(lambda: list(registry.lineup().schedules.values()), t)
     logs = logbuffer.install()
     addresses = AddressBook(settings.data_dir, settings.base_url)
     state = {"last_scan": None, "scanning": 0}
@@ -356,7 +358,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"ok": False, "error": str(exc), "channels": []}
         built = {c.number for c in chans}
         out = [{
-            "number": c.number, "name": c.name, "format": c.format, "videos": len(c.items),
+            "number": c.number, "name": c.name, "format": c.format, "type": c.type,
+            "videos": 0 if c.type == "teletext" else len(c.items),
             "hours": round(sum(i.duration for i in c.items) / 3600, 1),
             "sample": [i.display_title for i in c.items[:8]],
             "blocks": [{"name": b.name, "time": b.label, "videos": len(b.items)} for b in c.blocks],

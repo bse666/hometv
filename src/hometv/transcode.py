@@ -286,7 +286,7 @@ def summary(channel, *, default_mode: str, copy_above_height: int) -> dict:
     items = list(channel.items) + [it for b in getattr(channel, "blocks", []) for it in b.items]
     seen = set()
     for it in items:
-        if it.media_id in seen:
+        if it.media_id in seen or it.kind != "program":
             continue
         seen.add(it.media_id)
         counts[decide(it, channel.transcode, default_mode=default_mode, copy_above_height=copy_above_height).mode] += 1

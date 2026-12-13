@@ -69,6 +69,7 @@ TEMPLATES: dict[str, dict] = {
         "name": "Request TV", "order": "shuffle", "no_repeat_hours": 24, "requests": True,
         "include": [{"category": MOVIE_DIRS + SERIES_DIRS}], "breaks": "ident_only",
     },
+    "teletext": {"name": "HomeTV Text", "type": "teletext", "page_seconds": 12},
     "kids_daytime": {
         "name": "Family", "order": "interleave",
         "include": [{"category": MOVIE_DIRS}],
