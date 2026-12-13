@@ -285,9 +285,24 @@ channels:
 
 The editor has a "Retro effects" entry for all channels and a section per channel.
 
+### Teletext info channel
+
+A channel with `type: teletext` needs no videos. It shows teletext-style pages that flip by themselves: what runs now and next on every channel, the lineup at 20:15 (tonight, or tomorrow once 20:15 has passed), and the date and time in the header.
+
+```yaml
+channels:
+  - number: 100
+    name: HomeTV Text
+    type: teletext
+    page_seconds: 12      # how long each page stays (default 12)
+    show: [1, 2, 3]       # which channels to list (default: all)
+```
+
+In the editor, pick "Teletext: info pages" as the channel type or add the "HomeTV Text" template. The pages follow `HOMETV_LANGUAGE` and the container's time zone (`TZ`). The guide and EPG show the channel as one long program.
+
 ### Templates
 
-The editor can add a channel from a template ("Saturday Morning Cartoons", "Sitcom Marathon", "80s Movies", "Late Night" with horror from 23:00, "Retro TV" up to 1999 with breaks, "Documentaries", "Family" with kids' shows during the day) and fill a breaks section from a break template (`ident_only`, `classic`, `commercial_block`, `half_hour_grid`). In YAML, refer to them by name; anything set on the channel wins:
+The editor can add a channel from a template ("Saturday Morning Cartoons", "Sitcom Marathon", "80s Movies", "Late Night" with horror from 23:00, "Retro TV" up to 1999 with breaks, "Documentaries", "Family" with kids' shows during the day, "HomeTV Text" teletext pages) and fill a breaks section from a break template (`ident_only`, `classic`, `commercial_block`, `half_hour_grid`). In YAML, refer to them by name; anything set on the channel wins:
 
 ```yaml
 templates:                       # your own, next to the built-in ones
