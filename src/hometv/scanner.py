@@ -80,6 +80,14 @@ def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str,
 _scan_lock = threading.Lock()
 
 
+def wait_idle(timeout: float) -> bool:
+    """Wait until no scan is running (e.g. before closing the database)."""
+    if _scan_lock.acquire(timeout=timeout):
+        _scan_lock.release()
+        return True
+    return False
+
+
 def scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str = "ffprobe", workers: int = 4) -> ScanResult:
     """Probe new and changed files, drop vanished ones. Only one scan runs at a time."""
     with _scan_lock:

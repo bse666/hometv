@@ -24,7 +24,7 @@ from .guide import guide_data, render_guide, render_requests, window_start
 from .i18n import Translator
 from .iptv import logo_svg, m3u, xmltv
 from .metadata import IMAGE_EXTS
-from .scanner import scan
+from .scanner import scan, wait_idle
 from .search import LibraryIndex
 from .requests import RequestConflict, RequestError, RequestSchedule, RequestStore
 from .schedule import BlockSchedule, Schedule, coordinate, make_schedule
@@ -154,7 +154,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         task.cancel()
         await streams.stop_all()
-        conn.close()
+        # Cancelling does not stop a scan already running in its worker
+        # thread; closing the connection under it crashes SQLite (segfault).
+        if await asyncio.to_thread(wait_idle, 30):
+            conn.close()
+        else:
+            log.warning("library scan still running at shutdown; leaving the database open")
 
     app = FastAPI(title="HomeTV", version=__version__, lifespan=lifespan)
     app.add_middleware(
