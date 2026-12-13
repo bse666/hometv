@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 
+from .effects import POSITIONS, TEST_CARDS
 from .i18n import Translator
 from .templates import catalog
 from .transcode import BUILTIN_PROFILES, MODES, PRESETS
@@ -40,6 +41,9 @@ LABEL_KEYS = [
     "br_commercials", "br_commercials_help", "br_count", "br_fill", "br_fill_off", "br_fillers", "br_fillers_help",
     "from_template", "br_template", "br_template_pick",
     "requests", "rotation", "rotation_help", "sec_basics", "sec_content", "sec_rotation", "side_global", "side_channels",
+    "effects", "effects_help", "channel_effects", "fx_mode", "fx_noise", "fx_logo", "fx_logo_text", "fx_logo_image",
+    "fx_position", "fx_logo_opacity", "fx_off_air", "fx_test_card", "fx_hint", "fx_copy_note", "pos_top-right", "pos_top-left",
+    "pos_bottom-right", "pos_bottom-left",
     "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "no_repeat_across_hours", "duplicates", "val_episode", "val_movie", "dup_skip", "dup_keep", "across_help", "weights", "weights_help", "add_weight", "weight",
 ]
 
@@ -49,7 +53,8 @@ def render_editor(t: Translator, style: str) -> str:
     fields = {f: t(f"ui.field.{f}") for f in TEXT_FIELDS + RAW_FIELDS + NUMBER_FIELDS + list(CHOICE_FIELDS)}
     config = {"labels": labels, "fields": fields, "text": TEXT_FIELDS, "raw": RAW_FIELDS, "bool": BOOL_FIELDS, "number": NUMBER_FIELDS, "choice": CHOICE_FIELDS,
               "modes": list(MODES), "presets": list(PRESETS), "builtin_profiles": BUILTIN_PROFILES,
-              "templates": catalog(t)}
+              "templates": catalog(t),
+              "positions": list(POSITIONS), "test_cards": list(TEST_CARDS)}
     page = PAGE.replace("__STYLE__", style).replace("__LANG__", html.escape(t.lang))
     page = page.replace("__TITLE__", html.escape(labels["title"])).replace("__CONFIG__", json.dumps(config, ensure_ascii=False).replace("</", "<\\/"))
     return page
@@ -173,7 +178,35 @@ function toRule(conds) {
 }
 
 // ---- model -----------------------------------------------------------------
-let model = [], tcModel = null, brModel = null;
+let model = [], tcModel = null, brModel = null, fxModel = null;
+function fxFrom(raw) {
+  const mode = raw === undefined || raw === null ? 'default' : (raw === false || raw === 'off' || raw === 'none' ? 'off' : 'own');
+  raw = (raw && typeof raw === 'object') ? raw : {};
+  const lg = raw.logo, d = (lg && typeof lg === 'object') ? lg : {};
+  const ow = raw.off_air, wins = (Array.isArray(ow) ? ow : ow ? [ow] : []).map(w => typeof w === 'object' ? `${w.start}-${w.end}` : String(w));
+  return {mode, raw: {...raw}, noise: raw.tune_in_noise ?? '',
+    logo: lg === undefined || lg === null ? '' : (lg === false || lg === 'off' ? 'false' : 'true'),
+    logo_text: typeof lg === 'string' ? lg : (d.text ?? ''), logo_image: d.image ?? '', logo_position: d.position ?? '',
+    logo_opacity: d.opacity ?? '', off_air: wins.join(', '), test_card: raw.test_card ?? ''};
+}
+function fxTo(f) {
+  if (f.mode === 'off') return 'off';
+  if (f.mode === 'default') return null;
+  const o = {...f.raw};
+  for (const k of ['tune_in_noise', 'logo', 'off_air', 'test_card']) delete o[k];
+  if (f.noise !== '' && f.noise != null) o.tune_in_noise = Number(f.noise);
+  const d = {};
+  if (f.logo_text) d.text = f.logo_text;
+  if (f.logo_image) d.image = f.logo_image;
+  if (f.logo_position) d.position = f.logo_position;
+  if (f.logo_opacity !== '' && f.logo_opacity != null) d.opacity = Number(f.logo_opacity);
+  if (f.logo === 'false') o.logo = false;
+  else if (f.logo === 'true' || Object.keys(d).length) o.logo = Object.keys(d).length ? d : true;
+  const wins = String(f.off_air || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (wins.length) o.off_air = wins;
+  if (f.test_card) o.test_card = f.test_card;
+  return o;
+}
 function brFrom(raw) {
   const mode = raw === undefined || raw === null ? 'default' : (raw === false || raw === 'off' ? 'off' : 'own');
   raw = (raw && typeof raw === 'object') ? raw : {};
@@ -221,6 +254,7 @@ function profileNames() {
 function fromData() {
   tcModel = tcFrom(data.transcode, true);
   brModel = brFrom(data.breaks); if (brModel.mode === 'default') brModel.mode = 'own';
+  fxModel = fxFrom(data.effects); if (fxModel.mode === 'default') fxModel.mode = 'own';
   fromDataChannels();
 }
 function fromDataChannels() {
@@ -228,6 +262,7 @@ function fromDataChannels() {
     raw: ch,
     tc: tcFrom(ch.transcode, false),
     br: brFrom(ch.breaks),
+    fx: fxFrom(ch.effects),
     weights: (ch.weights || []).map(w => ({conds: toConds(w.when || {}), weight: w.weight ?? 2})),
     groups: (ch.include || []).map(toConds),
     excludes: (ch.exclude || []).map(toConds),
@@ -237,12 +272,16 @@ function fromDataChannels() {
 function toData() {
   const br = brTo(brModel);
   if (br && Object.keys(br).length) data.breaks = br; else delete data.breaks;
+  const fx = fxTo(fxModel);
+  if (fx && (typeof fx !== 'object' || Object.keys(fx).length)) data.effects = fx; else delete data.effects;
   const tc = tcTo(tcModel, true);
   if (tc) data.transcode = tc; else delete data.transcode;
   data.channels = model.map(m => {
     const ch = {...m.raw};
     const cbr = brTo(m.br);
     if (cbr !== null) ch.breaks = cbr; else delete ch.breaks;
+    const cfx = fxTo(m.fx);
+    if (cfx !== null) ch.effects = cfx; else delete ch.effects;
     const ctc = tcTo(m.tc, false);
     const weights = m.weights.map(w => ({when: toRule(w.conds), weight: Number(w.weight) || 1}));
     if (weights.length) ch.weights = weights; else delete ch.weights;
@@ -320,6 +359,18 @@ function breaksHtml(path, b) {
     <h3>${esc(L.br_commercials)}</h3><p class="muted small">${esc(L.br_commercials_help)}</p>${groupsHtml(`${path}.commercials`, b.commercials)}
     <h3>${esc(L.br_fillers)}</h3><p class="muted small">${esc(L.br_fillers_help)}</p>${groupsHtml(`${path}.fillers`, b.fillers)}`;
 }
+function effectsHtml(path, f) {
+  const inp = (k, attrs = '') => `<div><label>${esc(L['fx_' + k])}</label><input data-act=fxprop data-path="${path}" data-k=${k} ${attrs} value="${esc(f[k])}"></div>`;
+  return `<div class=grid>${inp('noise', 'type=number min=0 max=10 step=0.5 placeholder=0')}
+    <div><label>${esc(L.fx_logo)}</label>${select([['', L.default], ['true', L.yes], ['false', L.no]], f.logo, `data-act=fxprop data-path="${path}" data-k=logo`)}</div>
+    ${inp('logo_text')}
+    <div><label>${esc(L.fx_position)}</label>${select([['', L.default], ...C.positions.map(p => [p, L['pos_' + p]])], f.logo_position, `data-act=fxprop data-path="${path}" data-k=logo_position`)}</div>
+    ${inp('logo_opacity', 'type=number min=0.1 max=1 step=0.1 placeholder=0.7')}${inp('logo_image', 'placeholder="/data/logos/logo.png"')}</div>
+    <div class="grid wide" style="margin-top:8px">${inp('off_air', 'placeholder="01:00-06:00"')}
+    <div><label>${esc(L.fx_test_card)}</label><input list=testcards data-act=fxprop data-path="${path}" data-k=test_card value="${esc(f.test_card)}" placeholder=smpte></div></div>
+    <datalist id=testcards>${C.test_cards.map(c => `<option value="${c}">`).join('')}</datalist>
+    <p class="muted small">${esc(L.fx_hint)}</p><p class="muted small">${esc(L.fx_copy_note)}</p>`;
+}
 const hue = n => ((Number(n) || 0) * 47) % 360;
 const colour = n => `hsl(${hue(n)},55%,35%)`;
 let sel = 'tc', stats = {};
@@ -336,6 +387,7 @@ function renderSide() {
   $('side').innerHTML = `<div class=side-h>${esc(L.side_global)}</div>` +
     item('tc', '⚙', L.channel_transcode, L['mode_' + (tcModel.raw.default || 'auto')]) +
     item('br', '‖', L.channel_breaks, '') +
+    item('fx', '✦', L.channel_effects, '') +
     `<div class=side-h>${esc(L.side_channels)}</div>` +
     model.map((m, ci) => item(ci, m.raw.number ?? '?', chName(m.raw), chSub(m), colour(m.raw.number))).join('');
 }
@@ -352,6 +404,7 @@ function channelHtml(ci) {
   const sel_ = (k, options) => `<div><label>${esc(L[k])}</label>${select(options, ch[k], `data-act=prop data-c=${ci} data-k=${k}`)}</div>`;
   const count = (label, n) => `${label}: ${n}`;
   const brSum = {default: L.br_default, off: L.br_off, own: L.br_own}[m.br.mode];
+  const fxSum = {default: L.br_default, off: L.br_off, own: L.br_own}[m.fx.mode];
   const rotSum = [ch.no_repeat_hours ? `${ch.no_repeat_hours} h` : '', ch.max_in_a_row ? `max ${ch.max_in_a_row}` : '', ch.no_repeat_across_hours !== undefined ? `⇄ ${ch.no_repeat_across_hours} h` : '', ch.duplicates === 'keep' ? L.dup_keep : '', m.weights.length ? count(L.weights, m.weights.length) : ''].filter(Boolean).join(' · ');
   const tcSum = m.tc.raw.default ? L['mode_' + m.tc.raw.default] : L.sum_global;
   return `<div class=chead id=chead>${chead(ci)}</div>` +
@@ -377,6 +430,8 @@ function channelHtml(ci) {
       <button class=small data-act=addblock data-c=${ci}>+ ${esc(L.add_block)}</button>`) +
     section('breaks', L.channel_breaks, brSum, `<div class="grid wide"><div><label>${esc(L.br_mode)}</label>${select([['default', L.br_default], ['off', L.br_off], ['own', L.br_own]], m.br.mode, `data-act=brmode data-c=${ci}`)}</div></div>
       ${m.br.mode === 'own' ? breaksHtml(`c${ci}.br`, m.br) : ''}`) +
+    section('effects', L.channel_effects, fxSum, `<div class="grid wide"><div><label>${esc(L.fx_mode)}</label>${select([['default', L.br_default], ['off', L.br_off], ['own', L.br_own]], m.fx.mode, `data-act=fxmode data-c=${ci}`)}</div></div>
+      ${m.fx.mode === 'own' ? effectsHtml(`c${ci}.fx`, m.fx) : ''}`) +
     section('rotation', L.sec_rotation, rotSum, `<h3>${esc(L.rotation)}</h3><p class="muted small">${esc(L.rotation_help)}</p>
       <div class=grid>${inp('no_repeat_hours', 'number')}${inp('max_in_a_row', 'number')}</div>
       <p class="muted small">${esc(L.across_help)}</p>
@@ -399,12 +454,13 @@ function render() {
   renderSide();
   const p = $('panel');
   if (sel === 'tc') p.innerHTML = `<div class=ch>${transcodeHtml()}</div>`;
+  else if (sel === 'fx') p.innerHTML = `<div class=ch><h2 style="margin-top:0">${esc(L.effects)}</h2><p class="muted small">${esc(L.effects_help)}</p>${effectsHtml('e', fxModel)}</div>`;
   else if (sel === 'br') p.innerHTML = `<div class=ch><h2 style="margin-top:0">${esc(L.breaks)}</h2><p class="muted small">${esc(L.breaks_help)}</p>${breaksHtml('b', brModel)}</div>`;
   else p.innerHTML = channelHtml(sel);
   if (!model.length) p.innerHTML += `<p class=muted>${esc(L.no_channels)}</p>`;
 }
 function choose(key) {
-  sel = key === 'tc' || key === 'br' ? key : Number(key);
+  sel = key === 'tc' || key === 'br' || key === 'fx' ? key : Number(key);
   render();
   if (matchMedia('(max-width:760px)').matches) $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
   const a = document.querySelector('#side .nav.active'); if (a) a.scrollIntoView({block: 'nearest', inline: 'nearest'});
@@ -415,7 +471,7 @@ document.addEventListener('toggle', ev => {
 }, true);
 function resolve(path) {  // "c0.groups.1" -> array of conditions / groups; "g..." = global transcode
   const parts = path.split('.');
-  let obj = parts[0] === 'g' ? tcModel : parts[0] === 'b' ? brModel : model[Number(parts[0].slice(1))];
+  let obj = parts[0] === 'g' ? tcModel : parts[0] === 'b' ? brModel : parts[0] === 'e' ? fxModel : model[Number(parts[0].slice(1))];
   for (const p of parts.slice(1)) obj = obj[isNaN(p) ? p : Number(p)];
   return obj;
 }
@@ -455,6 +511,8 @@ function handle(ev, click) {
     render(); return;
   }
   if (act === 'brmode') { model[d.c].br.mode = val; render(); return; }
+  if (act === 'fxmode') { model[d.c].fx.mode = val; render(); return; }
+  if (act === 'fxprop') { resolve(d.path)[d.k] = val; return; }
   if (act === 'wprop') { model[d.c].weights[d.i].weight = Number(val); return; }
   if (act === 'tcrule') { resolve(d.path).rules[d.i][d.k] = val; if (ev.type === 'change') render(); return; }
   if (act === 'tcprof') {
@@ -494,7 +552,7 @@ $('from-template').onchange = ev => {
 };
 $('add-channel').onclick = () => {
   const n = Math.max(0, ...model.map(m => Number(m.raw.number) || 0)) + 1;
-  model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), br: brFrom(null), weights: [], groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
+  model.push({raw: {number: n, name: ''}, tc: tcFrom(null, false), br: brFrom(null), fx: fxFrom(null), weights: [], groups: [[{field: 'category', value: '', not: false}]], excludes: [], blocks: []});
   sel = model.length - 1; render();
 };
 

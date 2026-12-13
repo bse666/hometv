@@ -129,6 +129,8 @@ EXAMPLE_CONFIG = """\
 #              weights: [{when: {series: "The Simpsons"}, weight: 3}]
 #   breaks   idents/commercials/fillers for this channel (replaces the
 #            top-level breaks section) or "off"
+#   effects  retro effects for this channel, laid over the top-level
+#            effects section key by key, or "off"
 #   requests true = request channel: videos can be ordered for a time on
 #            the "Requests" web page; its own content plays in between
 #   transcode  per-channel transcoding, same keys as the top-level
@@ -142,6 +144,15 @@ EXAMPLE_CONFIG = """\
 #     commercials_count: 2
 #     fill_to_minutes: 30              # 0/15/30/60: programs start on the grid
 #     fillers: [{category: Fillers}]   # pad up to the next start
+#
+# Retro effects (optional):
+#   effects:
+#     tune_in_noise: 1.5               # seconds of static when tuning in
+#     logo: true                       # channel name in the corner, or
+#                                      # {text: ..., image: /data/logo.png,
+#                                      #  position: top-right, opacity: 0.7}
+#     off_air: ["02:00-06:00"]         # daily test card instead of programs
+#     test_card: smpte                 # smpte, pal, testsrc or an image path
 #
 # Transcoding (optional). Every video is either re-encoded to the channel
 # format ("transcode", optionally with a named profile) or its video track
@@ -245,7 +256,7 @@ class Item:
     video_codec: str | None = None
     bitrate_kbps: int | None = None
     tags: tuple[str, ...] = ()
-    kind: str = "program"  # program, ident, commercial or filler
+    kind: str = "program"  # program, ident, commercial, filler or off_air (test card)
     size: int = 0
     mtime: float = 0.0
     # Same id for copies of the same video under different paths (see duplicates.py).
@@ -315,6 +326,7 @@ class Block:
     name: str | None = None
     # What the playlist loops through: items, repeated by weight. None = items.
     sequence: list[Item] | None = None
+    off_air: bool = False  # test card instead of programs (see effects.py)
 
     @property
     def label(self) -> str:
@@ -354,6 +366,7 @@ class Channel:
     breaks: Any = None  # breaks.BreakPlan or None
     requests: bool = False  # viewers can order videos for a time (request channel)
     no_repeat_across_hours: float = 0.0  # keep away from the same video on other channels
+    effects: Any = None  # effects.Effects or None
 
     @property
     def id(self) -> str:
@@ -390,6 +403,7 @@ class ChannelSpec:
     requests: bool = False
     no_repeat_across_hours: float = DEFAULT_ACROSS_HOURS
     duplicates: str = "skip"
+    effects: Any = None  # effects.Effects
 
 
 def parse_time(value: Any, where: str) -> int:
@@ -663,10 +677,13 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
 
     data = apply_templates(data)
     from .breaks import parse_breaks
+    from .effects import merge as merge_effects, parse_effects
     from .transcode import parse_policy, parse_transcode
 
     defaults = data.get("defaults") or {}
     default_breaks = parse_breaks(data.get("breaks"), "breaks")
+    default_effects = data.get("effects")
+    parse_effects(default_effects, "effects")  # report mistakes even when every channel overrides them
     profiles = parse_transcode(data.get("transcode"), "transcode").profiles
     specs: list[ChannelSpec] = []
     seen: set[int] = set()
@@ -734,6 +751,7 @@ def parse_config(text: str, default_name=lambda n: f"Channel {n}") -> list[Chann
                 f"{where} no_repeat_across_hours", 0, 24 * 7),
             duplicates=_choice(raw.get("duplicates", defaults.get("duplicates", "skip")), DUPLICATES,
                                f"{where} duplicates"),
+            effects=parse_effects(merge_effects(default_effects, raw.get("effects")), f"{where} effects"),
         ))
     return specs
 
@@ -830,7 +848,13 @@ def order_items(items: list[Item], order: str, weights: dict[int, int] | None = 
     return out
 
 
-def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
+def off_air_item(number: int, n: int, seconds: float, title: str) -> Item:
+    """The test card shown while a channel is off the air (played by stream.py, not from a file)."""
+    return Item(media_id=-(number * 100 + n + 1), path="", relpath=f"hometv:off_air/{number}/{n}", title=title,
+                duration=seconds, kind="off_air")
+
+
+def build(specs: list[ChannelSpec], media: list[dict], off_air_title: str = "Off air") -> list[Channel]:
     from .breaks import make_plan
     from .duplicates import mark_duplicates, one_copy_each
 
@@ -882,13 +906,20 @@ def build(specs: list[ChannelSpec], media: list[dict]) -> list[Channel]:
             b_items = order_items([Item.from_row(m) for m in rows], order)
             blocks.append(Block(start=bs.start, end=bs.end, items=b_items, order=order, name=bs.name,
                                 sequence=order_items(b_items, order, weights) if weights else None))
+        if spec.effects is not None:
+            from .effects import window_seconds
+
+            for n, (start, end) in enumerate(spec.effects.off_air):
+                card = off_air_item(spec.number, n, window_seconds(start, end), off_air_title)
+                blocks.append(Block(start=start, end=end, items=[card], order="sequential", name=off_air_title,
+                                    off_air=True))
         channels.append(Channel(
             number=spec.number, name=spec.name, items=items, format=fmt, order=spec.order, group=spec.group,
             audio_languages=spec.audio_languages, subtitle_languages=spec.subtitle_languages, osd=spec.osd,
             resume=spec.resume, blocks=blocks, transcode=spec.transcode, sequence=sequence,
             no_repeat_hours=spec.no_repeat_hours, max_in_a_row=spec.max_in_a_row,
             breaks=make_plan(spec.breaks, playable), requests=spec.requests,
-            no_repeat_across_hours=spec.no_repeat_across_hours,
+            no_repeat_across_hours=spec.no_repeat_across_hours, effects=spec.effects,
         ))
     return channels
 

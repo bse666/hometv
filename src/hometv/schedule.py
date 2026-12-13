@@ -386,28 +386,26 @@ class BlockSchedule(Schedule):
         self.playlists = [self.playlist] + [
             Playlist(b.sequence or b.items, b.order, f"{channel.seed}:block{n}",
                      getattr(channel, "no_repeat_hours", 0.0), getattr(channel, "max_in_a_row", 0),
-                     getattr(channel, "breaks", None))
+                     None if getattr(b, "off_air", False) else getattr(channel, "breaks", None))
             for n, b in enumerate(channel.blocks)
         ]
         # Daily windows as (start_min, end_min, segment), covering 0..1440.
+        # Overlapping blocks: the one that starts earlier wins, and off-air
+        # times (test card) win over everything.
         marks: list[tuple[int, int, int]] = []
         for n, b in enumerate(channel.blocks, start=1):
-            if b.start < b.end:
-                marks.append((b.start, b.end, n))
-            else:  # wraps past midnight
-                marks += [(b.start, 1440, n), (0, b.end, n)]
-        marks.sort()
-        windows, cursor = [], 0
-        for s, e, seg in marks:
-            s = max(s, cursor)  # overlapping blocks: the earlier one wins
-            if s >= e:
-                continue
-            if s > cursor:
-                windows.append((cursor, s, 0))
-            windows.append((s, e, seg))
-            cursor = e
-        if cursor < 1440:
-            windows.append((cursor, 1440, 0))
+            marks += [(b.start, b.end, n)] if b.start < b.end else [(b.start, 1440, n), (0, b.end, n)]
+        off_air = {n for n, b in enumerate(channel.blocks, start=1) if getattr(b, "off_air", False)}
+        owner = [0] * 1440
+        # Paint the last mark first, so the earliest one ends up on top.
+        for s, e, seg in sorted(marks, key=lambda m: (m[2] not in off_air, m), reverse=True):
+            owner[s:e] = [seg] * (e - s)
+        windows = []
+        for minute, seg in enumerate(owner):
+            if windows and windows[-1][2] == seg:
+                windows[-1] = (windows[-1][0], minute + 1, seg)
+            else:
+                windows.append((minute, minute + 1, seg))
         self.windows = [w for w in windows if w[1] > w[0]]
         self.daily_seconds = [0.0] * len(self.playlists)
         for s, e, seg in self.windows:
