@@ -1,3 +1,5 @@
+<p align="center"><img src="src/hometv/static/icon.svg" alt="HomeTV" width="128"></p>
+
 # HomeTV
 
 HomeTV turns your own videos, movies and series into always-on TV channels and serves them as IPTV in your home network. Channels "keep running" while nobody watches: when you tune in, you land wherever the program is right now, just like broadcast TV. You switch channels in any IPTV player (VLC, Kodi, TiviMate, Jellyfin Live TV, ...).

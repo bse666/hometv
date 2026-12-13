@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from . import __version__, channels as channels_mod, db, duplicates, logbuffer, security, transcode
 from .channels import Channel, ConfigError
@@ -31,6 +31,9 @@ from .schedule import BlockSchedule, Schedule, coordinate, make_schedule
 from .stream import OutputProfile, StreamManager, detect_hwaccel, has_filter
 
 log = logging.getLogger(__name__)
+
+# The app icon (retro TV): favicon, web page header, README.
+APP_ICON = (Path(__file__).parent / "static" / "icon.svg").read_bytes()
 
 
 @dataclass
@@ -259,6 +262,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         body = xmltv(list(lineup.schedules.values()), now - 3 * 3600, now + settings.epg_hours * 3600, t, base_url(request))
         return Response(body, media_type="application/xml")
 
+    @app.get("/icon.svg")
+    def icon() -> Response:
+        return Response(APP_ICON, media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> RedirectResponse:
+        return RedirectResponse("/icon.svg", status_code=301)
+
     @app.get("/logo/{number:int}.svg")
     def logo(number: int) -> Response:
         ch, _ = channel_or_404(number)
@@ -485,11 +496,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-STYLE = """<style>
+STYLE = """<link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.svg">
+<style>
 :root{color-scheme:light dark;--fg:#1d1d1f;--muted:#6e6e73;--bg:#fafafa;--card:#fff;--line:#e5e5ea;--accent:#c2410c}
 @media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--muted:#a1a1a6;--bg:#111;--card:#1c1c1e;--line:#2c2c2e;--accent:#fb923c}}
 body{font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
-main{max-width:1000px;margin:0 auto;padding:32px 20px}h1{margin:0;font-size:28px}h2{font-size:18px;margin:32px 0 12px}
+main{max-width:1000px;margin:0 auto;padding:32px 20px}h1{margin:0;font-size:28px}.appicon{width:1.2em;height:1.2em;vertical-align:-.22em}h2{font-size:18px;margin:32px 0 12px}
 .muted{color:var(--muted);font-size:13px}table{width:100%;border-collapse:collapse;background:var(--card);border-radius:12px;overflow:hidden}
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:600}
 td.num img{width:48px;height:36px;display:block}a{color:var(--accent)}code{font-size:13px;background:var(--line);padding:1px 5px;border-radius:4px}
@@ -577,7 +589,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 <html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="30"><title>{e(t('ui.title'))}</title>
 {STYLE}</head><body><main>
-<h1>📺 {e(t('ui.title'))}</h1><div class=muted>{e(t('ui.subtitle'))}</div>
+<h1><img class=appicon src="/icon.svg" alt=""> {e(t('ui.title'))}</h1><div class=muted>{e(t('ui.subtitle'))}</div>
 <h2>{e(t('ui.setup'))}</h2>
 {address_html}
 <p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code></p>
