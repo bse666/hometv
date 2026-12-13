@@ -188,6 +188,7 @@ def video_filter(
     item: Item, frame_w: int, frame_h: int, fps: int, tonemap: bool, *,
     subtitle: SubtitleChoice | None = None, subtitle_file: str | None = None, offset: float = 0.0,
     osd_file: str | None = None, osd_seconds: float = 0.0, font: str | None = None, hw_upload: str = "",
+    logo: "LogoOverlay | None" = None,
 ) -> str:
     """The filter graph from input 0 to the [vout] label."""
     w, h = fit(item.display_aspect, frame_w, frame_h)
@@ -234,10 +235,67 @@ def video_filter(
             f"box=1:boxcolor=black@0.55:boxborderw={max(4, size // 3)}:x=w*0.05:y=h*0.07:"
             f"enable=lt(t\\,{osd_seconds:g})"
         )
-    chain.append("format=yuv420p")
-    if hw_upload:
-        chain.append(hw_upload)
-    return prefix + ",".join(chain) + "[vout]"
+    tail = ["format=yuv420p"] + ([hw_upload] if hw_upload else [])
+    if logo and logo.text_file:
+        chain.append(logo.drawtext(frame_h, font))
+    elif logo and logo.image_file:
+        return (prefix + ",".join(chain) + "[base];" + logo.movie(frame_h) + "[logo];[base][logo]"
+                + logo.overlay() + "," + ",".join(tail) + "[vout]")
+    return prefix + ",".join(chain + tail) + "[vout]"
+
+
+_MARGIN = {"top-right": ("W-w-W*0.04", "H*0.06"), "top-left": ("W*0.04", "H*0.06"),
+           "bottom-right": ("W-w-W*0.04", "H-h-H*0.06"), "bottom-left": ("W*0.04", "H-h-H*0.06")}
+
+
+@dataclass(frozen=True)
+class LogoOverlay:
+    """A station logo in a corner: text (drawtext) or an image (movie + overlay)."""
+
+    position: str = "top-right"
+    opacity: float = 0.7
+    text_file: str | None = None
+    image_file: str | None = None
+
+    def drawtext(self, frame_h: int, font: str | None) -> str:
+        x, y = _MARGIN.get(self.position, _MARGIN["top-right"])
+        x, y = x.replace("W", "w").replace("-w-", "-tw-"), y.replace("H", "h").replace("-h-", "-th-")
+        size = max(12, frame_h // 18)
+        font_arg = f"fontfile={font}:" if font else ""
+        return (f"drawtext={font_arg}textfile={self.text_file}:fontsize={size}:fontcolor=white@{self.opacity:g}:"
+                f"shadowcolor=black@{self.opacity * 0.6:.2f}:shadowx=2:shadowy=2:x={x}:y={y}")
+
+    def movie(self, frame_h: int) -> str:
+        return (f"movie=filename={self.image_file},scale=-2:{max(16, frame_h // 9)},format=rgba,"
+                f"colorchannelmixer=aa={self.opacity:g},format=yuva420p")
+
+    def overlay(self) -> str:
+        x, y = _MARGIN.get(self.position, _MARGIN["top-right"])
+        return f"overlay=x={x}:y={y}:format=yuv420"
+
+
+def _link(workdir: str, name: str, src: str) -> str:
+    """Make ``src`` reachable under a plain name in ``workdir`` (no escaping in filter graphs)."""
+    link = Path(workdir) / f"{name}{Path(src).suffix.lower()}"
+    with contextlib.suppress(FileNotFoundError):
+        link.unlink()
+    link.symlink_to(src)
+    return str(link)
+
+
+def logo_overlay(channel: Channel, workdir: str | None) -> LogoOverlay | None:
+    effects = getattr(channel, "effects", None)
+    logo = effects.logo if effects else None
+    if logo is None or not workdir:
+        return None
+    if logo.image:
+        if not Path(logo.image).is_file():
+            log.warning("channel %s: logo image %s not found", channel.number, logo.image)
+            return None
+        return LogoOverlay(logo.position, logo.opacity, image_file=_link(workdir, "logo", logo.image))
+    path = Path(workdir) / "logo.txt"
+    path.write_text(logo.text or channel.name, encoding="utf-8")
+    return LogoOverlay(logo.position, logo.opacity, text_file=str(path))
 
 
 def _hw_global_args(profile: OutputProfile) -> list[str]:
@@ -287,6 +345,7 @@ def ffmpeg_command(
     workdir: str | None = None,
     show_osd: bool = False,
     decision: Decision | None = None,
+    show_logo: bool = False,
 ) -> list[str]:
     """Build the ffmpeg call for one scheduled video.
 
@@ -297,6 +356,9 @@ def ffmpeg_command(
     ``decision`` says whether to transcode (optionally with a profile) or
     pass the video through; without one the video is transcoded.
     """
+    if item.kind == "off_air":
+        return test_card_command(channel=channel, length=length, ts_offset=ts_offset, profile=profile,
+                                 ffmpeg=ffmpeg, burst=burst, workdir=workdir)
     if decision is not None and decision.mode == "copy":
         return copy_command(item, channel=channel, offset=offset, length=length, ts_offset=ts_offset,
                             profile=profile, ffmpeg=ffmpeg, burst=burst)
@@ -339,6 +401,7 @@ def ffmpeg_command(
         item, frame_w, frame_h, profile.fps, tonemap, subtitle=subtitle, subtitle_file=subtitle_file,
         offset=offset if offset > 0.5 else 0.0, osd_file=osd_file, osd_seconds=profile.osd_seconds,
         font=font_file(), hw_upload=_hw_upload(profile),
+        logo=logo_overlay(channel, workdir) if show_logo else None,
     )
     cmd += ["-filter_complex", graph, "-t", f"{length:.3f}", "-map", "[vout]",
             "-map", f"0:{audio}" if audio is not None else "1:a:0"]
@@ -356,6 +419,66 @@ def _audio_and_mux_args(channel: Channel, profile: OutputProfile, ts_offset: flo
         "-metadata", f"service_name={channel.name}", "-metadata", "service_provider=HomeTV",
         "pipe:1",
     ]
+
+
+TEST_CARD_SOURCES = {"smpte": "smptehdbars", "pal": "pal75bars", "testsrc": "testsrc2"}
+
+
+def _generated(cmd_inputs: list[str], graph: str, *, channel: Channel, length: float, ts_offset: float,
+               profile: OutputProfile, ffmpeg: str, burst: float) -> list[str]:
+    """ffmpeg call for a picture made by ffmpeg itself (input 0 = video, 1 = audio)."""
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", *_hw_global_args(profile), "-readrate", "1"]
+    if burst > 0:
+        cmd += ["-readrate_initial_burst", f"{burst:g}"]
+    cmd += [*cmd_inputs, "-filter_complex", graph, "-t", f"{length:.3f}", "-map", "[vout]", "-map", "1:a:0"]
+    cmd += _video_encoder_args(profile, profile.fps * 2)
+    cmd += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
+    return cmd + _audio_and_mux_args(channel, profile, ts_offset)
+
+
+def noise_command(*, channel: Channel, length: float, ts_offset: float, profile: OutputProfile,
+                  ffmpeg: str = "ffmpeg", burst: float = 0.0) -> list[str]:
+    """Static ("snow") with hiss, like an analogue TV between stations."""
+    w, h = profile.size(channel.format)
+    # Coarse grains look like an analogue tuner and are cheap to generate.
+    graph = (f"[0:v]geq=lum='255*pow(random(1),1.4)':cb=128:cr=128,scale={w}:{h}:flags=bilinear,setsar=1,"
+             + ",".join(["format=yuv420p"] + ([_hw_upload(profile)] if _hw_upload(profile) else [])) + "[vout]")
+    inputs = ["-f", "lavfi", "-i", f"nullsrc=size={max(2, w // 4)}x{max(2, h // 3)}:rate={profile.fps}",
+              "-f", "lavfi", "-i", "anoisesrc=color=white:amplitude=0.12:sample_rate=48000"]
+    return _generated(inputs, graph, channel=channel, length=length, ts_offset=ts_offset, profile=profile,
+                      ffmpeg=ffmpeg, burst=burst)
+
+
+def test_card_command(*, channel: Channel, length: float, ts_offset: float, profile: OutputProfile,
+                      ffmpeg: str = "ffmpeg", burst: float = 0.0, workdir: str | None = None) -> list[str]:
+    """Test card with the channel name, a clock and a quiet 1 kHz tone, for off-air times."""
+    w, h = profile.size(channel.format)
+    effects = getattr(channel, "effects", None)
+    card = effects.test_card if effects else "smpte"
+    if card in TEST_CARD_SOURCES or not Path(card).is_file() or not workdir:
+        source = TEST_CARD_SOURCES.get(card, "smptehdbars")
+        video_in = ["-f", "lavfi", "-i", f"{source}=size={w}x{h}:rate={profile.fps}"]
+    else:
+        video_in = ["-loop", "1", "-framerate", str(profile.fps), "-i", _link(workdir, "testcard", card)]
+    chain = [f"scale={w}:{h}:force_original_aspect_ratio=decrease", f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black",
+             "setsar=1", f"fps={profile.fps}"]
+    if workdir:
+        font = font_file()
+        font_arg = f"fontfile={font}:" if font else ""
+        size = max(12, h // 14)
+        name = Path(workdir) / "card_name.txt"
+        name.write_text(f"{channel.number}  {channel.name}", encoding="utf-8")
+        clock = Path(workdir) / "card_clock.txt"
+        clock.write_text("%{localtime:%X}", encoding="utf-8")
+        box = f"fontcolor=white:box=1:boxcolor=black@0.85:boxborderw={max(4, size // 3)}"
+        chain += [
+            f"drawtext={font_arg}textfile={name}:fontsize={size}:{box}:x=(w-tw)/2:y=h*0.62",
+            f"drawtext={font_arg}textfile={clock}:expansion=normal:fontsize={size}:{box}:x=(w-tw)/2:y=h*0.62+{size * 2}",
+        ]
+    chain += ["format=yuv420p"] + ([_hw_upload(profile)] if _hw_upload(profile) else [])
+    inputs = video_in + ["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000,volume=0.1"]
+    return _generated(inputs, "[0:v]" + ",".join(chain) + "[vout]", channel=channel, length=length,
+                      ts_offset=ts_offset, profile=profile, ffmpeg=ffmpeg, burst=burst)
 
 
 def copy_command(
@@ -464,6 +587,18 @@ class ChannelStream:
         first = True
         workdir = tempfile.mkdtemp(prefix="hometv-")
         try:
+            effects = getattr(self.channel, "effects", None)
+            noise = effects.tune_in_noise if effects else 0.0
+            if noise > 0:
+                # Static while "the tuner finds the station"; the program joins live after it.
+                stopped, rc, err = await self._play(noise_command(
+                    channel=self.channel, length=noise, ts_offset=0.0, profile=self.profile,
+                    ffmpeg=self.ffmpeg, burst=noise))
+                if stopped:
+                    return
+                if rc != 0:
+                    log.warning("channel %s: tune-in static failed: %s", self.channel.number, err[-300:])
+                ts_offset = noise
             now = self.clock()
             resume = getattr(self.channel, "resume", "continuous")
             slots = self.schedule.iter_from(now)
@@ -502,6 +637,7 @@ class ChannelStream:
                             profile=self.profile, ffmpeg=self.ffmpeg, burst=burst if first else 0.0,
                             tonemap=self.tonemap, workdir=workdir, decision=decision,
                             show_osd=getattr(slot.item, "kind", "program") == "program",
+                            show_logo=getattr(slot.item, "kind", "program") == "program",
                         )
                         started = time.monotonic()
                         stopped, rc, err = await self._play(cmd)

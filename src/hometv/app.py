@@ -81,7 +81,7 @@ class Registry:
             media = db.list_media(self.conn)
             try:
                 specs, source = channels_mod.load_specs(self.settings.channels_file, media, self.t)
-                chans = channels_mod.build(specs, media)
+                chans = channels_mod.build(specs, media, self.t("effects.off_air"))
                 transcode.attach(chans, self._config_text() if source == "file" else None)
                 self._lineup = Lineup(chans, self._schedules(chans), source)
                 log.info("lineup: %d channels (%s)", len(chans), source)
@@ -349,7 +349,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ConfigError as exc:
             return {"ok": False, "error": str(exc), "channels": []}
         media = db.list_media(conn)
-        chans = channels_mod.build(specs, media)
+        chans = channels_mod.build(specs, media, t("effects.off_air"))
         try:
             tc = transcode.attach(chans, text)
         except ConfigError as exc:

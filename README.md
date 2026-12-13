@@ -43,7 +43,7 @@ TrueNAS SCALE 24.10 ("Electric Eel") or newer: *Apps → Discover Apps → ⋮ �
 
 The playlist and the guide contain full links (`http://<address>/stream/1.ts`), so they must use an address your players can reach, never `localhost`. HomeTV takes, in this order: `HOMETV_BASE_URL`, the address saved under **Address for players** on the web page, the address a reverse proxy passes on (`X-Forwarded-Host`/`-Proto`/`-Prefix`), and otherwise the address you opened the page with. If that is `localhost`, the page shows a warning: enter the NAS address there once (e.g. `http://192.168.1.10:8410`) and players pick it up with the next playlist refresh.
 
-`http://<host>:8410` shows every channel with what is on now and next, the player URLs, library statistics, which encoder is in use, which channels are being watched, and the most recent log lines ("Problems only" filters warnings and errors). **TV guide** (`/guide`) shows all channels on a time line with what runs now and next; click a program for its description and poster. **Edit channels** opens an editor for `channels.yaml` with a live preview of which videos each channel gets; saving applies the channels immediately. The editor lists the channels on the left in their logo colours (a swipeable strip on phones) and shows one channel at a time, split into collapsible sections; the settings for all channels (transcoding, breaks) sit at the top of the list. There is no login, so only expose the port inside your home network.
+`http://<host>:8410` shows every channel with what is on now and next, the player URLs, library statistics, which encoder is in use, which channels are being watched, and the most recent log lines ("Problems only" filters warnings and errors). **TV guide** (`/guide`) shows all channels on a time line with what runs now and next; click a program for its description and poster. **Edit channels** opens an editor for `channels.yaml` with a live preview of which videos each channel gets; saving applies the channels immediately. The editor lists the channels on the left in their logo colours (a swipeable strip on phones) and shows one channel at a time, split into collapsible sections; the settings for all channels (transcoding, breaks, retro effects) sit at the top of the list. There is no login, so only expose the port inside your home network.
 
 ## Subtitles, audio tracks and on-screen channel info
 
@@ -257,6 +257,33 @@ channels:
 ```
 
 With `fill_to_minutes`, every program plus its breaks fills whole 15/30/60-minute slots: programs start at :00 and :30 and the last filler is cut where needed. Break clips never show up as programs on a channel that uses them, and the guide shows each break as part of the program around it. The channel overlay only appears for programs, not for clips.
+
+### Retro effects: static, test card, station logo
+
+```yaml
+effects:                         # default for every channel
+  tune_in_noise: 1.5             # seconds of static ("snow" and hiss) when tuning in; 0 = off
+  logo: true                     # station logo: the channel name in the top-right corner
+  off_air: ["02:00-06:00"]       # daily off-air times: test card instead of programs
+  test_card: smpte               # smpte, pal, testsrc or an image, e.g. /data/testcard.png
+
+channels:
+  - number: 1
+    name: Das Erste Retro
+    include: [{category: Serien}]
+    effects:                     # laid over the defaults key by key
+      logo: {text: "ER", position: top-left, opacity: 0.5}   # or {image: /data/logos/er.png}
+  - number: 2
+    name: Kids
+    include: [{category: Kids}]
+    effects: off                 # no effects here
+```
+
+* **Static** plays when an encoder starts, i.e. when the first viewer tunes in; the program then joins live. A second viewer of a channel that is already running gets no static, because all viewers of a channel share one stream.
+* **Off air** shows the test card with the channel number and name, the current time and a quiet 1 kHz tone. Off-air times win over time blocks and show up as "Off air" in the guide and EPG; no breaks are added around them.
+* **Logo** (text or a PNG with transparency) appears during programs, not during idents or commercials. Positions: `top-right`, `top-left`, `bottom-right`, `bottom-left`; `opacity` 0.1-1. Like the channel overlay it needs re-encoding, so videos that are passed through show no logo.
+
+The editor has a "Retro effects" entry for all channels and a section per channel.
 
 ### Templates
 

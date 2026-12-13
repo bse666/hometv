@@ -157,7 +157,7 @@ def merge_programs(slots) -> list:
     pending_start = None
     for s in slots:
         kind = getattr(s.item, "kind", "program")
-        if kind == "program":
+        if kind in ("program", "off_air"):
             start = pending_start if pending_start is not None else s.start
             out.append(Slot(s.item, start, s.end, s.skip))
             pending_start = None
