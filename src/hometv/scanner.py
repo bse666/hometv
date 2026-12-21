@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import db
 from .duplicates import fingerprint
-from .metadata import external_subtitles, find_sidecars, read_metadata
+from .metadata import Folders, external_subtitles, find_sidecars, read_metadata
 from .naming import parse_path
 from .probe import ProbeError, probe
 
@@ -32,6 +32,7 @@ class ScanResult:
     unchanged: int = 0
     removed: int = 0
     failed: int = 0
+    nfo_unreadable: int = 0  # .nfo files without read permission
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -48,26 +49,25 @@ def iter_videos(root: Path):
                 yield Path(dirpath) / name
 
 
-def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str, sidecars=None) -> dict:
+def _describe(path: Path, root: Path, sidecars) -> dict:
+    """Everything known without opening the video: path, .nfo files, artwork."""
     rel = path.relative_to(root)
-    record = {
-        "path": str(path),
-        "root": str(root),
-        "relpath": rel.as_posix(),
-        "size": size,
-        "mtime": mtime,
-        **parse_path(rel).__dict__,
-    }
-    sidecars = sidecars or find_sidecars(path, root)
+    record = {"path": str(path), "root": str(root), "relpath": rel.as_posix(), **parse_path(rel).__dict__}
     record["sidecar_sig"] = sidecars.signature()
-    record["fingerprint"] = fingerprint(path, size) or ""
     md = read_metadata(sidecars)
     # NFO values win over what the file name suggests.
     for key in ("title", "series", "season", "episode", "year"):
         value = getattr(md, key)
         if value is not None:
             record[key] = value
-    record.update(plot=md.plot, genres=md.genres, poster=md.poster, rating=md.rating, nfo_tags=md.tags)
+    record.update(plot=md.plot, genres=md.genres, poster=md.poster, rating=md.rating, nfo_tags=md.tags,
+                  certifications=md.certifications, min_age=md.min_age)
+    return record
+
+
+def _build_record(path: Path, root: Path, size: int, mtime: float, ffprobe: str, sidecars) -> dict:
+    record = _describe(path, root, sidecars)
+    record.update(size=size, mtime=mtime, fingerprint=fingerprint(path, size) or "")
     try:
         record.update(probe(path, ffprobe=ffprobe).as_dict())
         record["subtitle_streams"] = (record.get("subtitle_streams") or []) + external_subtitles(path, sidecars.subtitles)
@@ -88,18 +88,57 @@ def wait_idle(timeout: float) -> bool:
     return False
 
 
-def scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str = "ffprobe", workers: int = 4) -> ScanResult:
-    """Probe new and changed files, drop vanished ones. Only one scan runs at a time."""
+def scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str = "ffprobe", workers: int = 4,
+         refresh_metadata: bool = False) -> ScanResult:
+    """Probe new and changed files, drop vanished ones. Only one scan runs at a time.
+
+    When only .nfo files, artwork or subtitles changed, just these are read
+    again, not the video. ``refresh_metadata`` does that for every video.
+    """
     with _scan_lock:
-        return _scan(conn, roots, ffprobe=ffprobe, workers=workers)
+        return _scan(conn, roots, ffprobe=ffprobe, workers=workers, refresh_metadata=refresh_metadata)
 
 
-def _scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str, workers: int) -> ScanResult:
+def _guarded(func, item):
+    """One odd file must not end the scan for all the others."""
+    try:
+        return func(item)
+    except Exception as exc:
+        log.warning("could not scan %s: %s", item[0], exc)
+        return None
+
+
+_BATCH = 200
+
+
+def _refresh(conn: sqlite3.Connection, todo: list[tuple], workers: int, result: ScanResult) -> None:
+    """Read .nfo files, artwork and subtitle files again without probing the videos."""
+    log.info("reading the details of %d videos again (.nfo files, artwork, subtitles)", len(todo))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for i in range(0, len(todo), _BATCH):
+            batch = todo[i:i + _BATCH]
+            records = list(pool.map(lambda item: _guarded(lambda it: _describe(it[0], it[1], it[4]), item), batch))
+            with db.transaction(conn):
+                for (path, _, _, _, sidecars), record in zip(batch, records):
+                    if record is None:
+                        result.failed += 1
+                        continue
+                    embedded = [s for s in db.subtitle_streams(conn, str(path)) if not s.get("external")]
+                    record["subtitle_streams"] = embedded + external_subtitles(path, sidecars.subtitles)
+                    db.update_fields(conn, str(path), record)
+                    result.updated += 1
+
+
+def _scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str, workers: int, refresh_metadata: bool) -> ScanResult:
     result = ScanResult()
     known = db.known_files(conn)
     signatures = db.sidecar_signatures(conn)
+    failed_before = db.failed_paths(conn)
+    folders = Folders()
+    unreadable: set[Path] = set()
     seen: set[str] = set()
     todo: list[tuple] = []
+    refresh: list[tuple] = []
     reachable_roots: list[str] = []
 
     for root in roots:
@@ -117,25 +156,45 @@ def _scan(conn: sqlite3.Connection, roots: list[Path], *, ffprobe: str, workers:
             seen.add(key)
             found_here += 1
             result.found += 1
-            sidecars = find_sidecars(path, root)
-            if known.get(key) == (st.st_size, st.st_mtime) and signatures.get(key) == sidecars.signature():
+            sidecars = find_sidecars(path, root, folders)
+            unreadable.update(sidecars.unreadable())
+            item = (path, root, st.st_size, st.st_mtime, sidecars)
+            same_video = known.get(key) == (st.st_size, st.st_mtime)
+            same_details = signatures.get(key) == sidecars.signature()
+            if same_video and same_details and not refresh_metadata:
                 result.unchanged += 1
-                continue
-            todo.append((path, root, st.st_size, st.st_mtime, sidecars))
+            elif same_video and key not in failed_before:
+                refresh.append(item)
+            else:
+                todo.append(item)
         # An empty root usually means a share that is not mounted right now.
         if found_here:
             reachable_roots.append(str(root))
         else:
             log.warning("no videos found in %s, keeping its library entries", root)
 
+    result.nfo_unreadable = len(unreadable)
+    if unreadable:
+        log.warning("%d .nfo files cannot be read, check the permissions, e.g. %s", len(unreadable), min(unreadable))
+    if refresh:
+        _refresh(conn, refresh, workers, result)
+
     def work(item):
         path, root_, size, mtime, sidecars = item
         return _build_record(path, root_, size, mtime, ffprobe, sidecars)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for record in pool.map(work, todo):
-            with db.transaction(conn):
-                db.upsert(conn, record)
+        for item, record in zip(todo, pool.map(lambda item: _guarded(work, item), todo)):
+            if record is None:
+                result.failed += 1
+                continue
+            try:
+                with db.transaction(conn):
+                    db.upsert(conn, record)
+            except (sqlite3.Error, ValueError, OverflowError) as exc:  # e.g. a file name that is not valid text
+                result.failed += 1
+                log.warning("could not store %a: %s", str(item[0]), exc)
+                continue
             if record["path"] in known:
                 result.updated += 1
             else:

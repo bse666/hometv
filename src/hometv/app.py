@@ -123,19 +123,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     except OSError as exc:
         log.warning("could not write example channel config: %s", exc)
 
-    async def run_scan() -> dict:
+    async def run_scan(refresh_metadata: bool = False) -> dict:
         # The scanner serialises runs itself; a manual scan during the
         # periodic one simply waits for it and then picks up any changes.
         state["scanning"] += 1
+        # Files are stored one by one, so a scan that fails halfway has
+        # changed the library as well.
+        changed = True
         try:
             result = await asyncio.to_thread(
-                scan, conn, settings.media_dirs, ffprobe=settings.ffprobe, workers=settings.scan_workers
+                scan, conn, settings.media_dirs, ffprobe=settings.ffprobe, workers=settings.scan_workers,
+                refresh_metadata=refresh_metadata,
             )
-            if result.added or result.updated or result.removed:
-                registry.library_version += 1
+            changed = bool(result.added or result.updated or result.removed)
             state["last_scan"] = result.as_dict()
             return state["last_scan"]
         finally:
+            if changed:
+                registry.library_version += 1
             state["scanning"] -= 1
 
     async def scan_loop() -> None:
@@ -184,7 +189,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "title": it.display_title, "series": it.series, "season": it.season, "episode": it.episode,
             "relpath": it.relpath, "start": slot.start, "end": slot.end, "plot": it.plot,
-            "genres": list(it.genres), "poster": it.poster and (it.poster if it.poster.startswith("http") else f"/poster/{it.media_id}"),
+            "genres": list(it.genres), "certifications": list(it.certifications), "poster": it.poster and (it.poster if it.poster.startswith("http") else f"/poster/{it.media_id}"),
             "position": round(slot.offset(now), 1), "duration": it.duration,
         }
 
@@ -224,8 +229,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return db.list_media(conn, aspect=aspect, category=category, include_errors=errors, limit=limit, offset=offset)
 
     @app.post("/api/library/scan")
-    async def trigger_scan() -> dict:
-        return await run_scan()
+    async def trigger_scan(
+        metadata: bool = Query(False, description="read all .nfo files again, even unchanged ones"),
+    ) -> dict:
+        return await run_scan(refresh_metadata=metadata)
+
+    @app.get("/api/library/values")
+    def library_values() -> dict:
+        """Genres, age ratings, codecs, ... in the library, for picking rule values."""
+        return channels_mod.rule_values(db.list_media(conn))
 
     # --- channels -----------------------------------------------------------
 
@@ -429,7 +441,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, log_level: str = Query("INFO", alias="log")) -> str:
         url, source = addresses.resolve(request.headers, str(request.base_url))
-        return render_index(registry.lineup(), full_stats(), url, settings, t,
+        return render_index(registry.lineup(), {**full_stats(), "last_scan": state["last_scan"]}, url, settings, t,
                             status(), logs.tail(60, log_level), log_level.upper(), address_source=source)
 
     @app.get("/guide", response_class=HTMLResponse)
@@ -563,6 +575,9 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
     summary = e(t("ui.library_summary", files=stats["files"], hours=stats["hours"], errors=stats["errors"]))
     if stats.get("duplicates"):
         summary += f' · <a href="/api/library/duplicates">{e(t("ui.duplicates", count=stats["duplicates"]))}</a>'
+    details = e(t("ui.library_details", genres=stats["with_genre"], ratings=stats["with_certification"]))
+    unreadable = (stats.get("last_scan") or {}).get("nfo_unreadable")
+    nfo_warning = f"<p class=error>{e(t('ui.nfo_unreadable', count=unreadable))}</p>" if unreadable else ""
     status = status or {}
     active = status.get("active_channels") or []
     active_html = "".join(
@@ -605,9 +620,11 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 <p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a> <a href="/requests">⭐ {e(t('ui.requests.title'))}</a></p>
 <h2>{e(t('ui.channels'))}</h2>{error}{table}<p class=muted>{source}</p>
 <p><a href="/channels/edit">{e(t('ui.edit_channels'))}</a></p>
-<h2>{e(t('ui.library'))}</h2><p>{summary}</p>
-<form method=post action="/api/library/scan" onsubmit="fetch(this.action,{{method:'POST'}}).then(()=>location.reload());return false">
+<h2>{e(t('ui.library'))}</h2><p>{summary}<br><span class=muted>{details}</span></p>{nfo_warning}
+<div class=row><form method=post action="/api/library/scan" onsubmit="fetch(this.action,{{method:'POST'}}).then(()=>location.reload());return false">
 <button>{e(t('ui.scan'))}</button></form>
+<form method=post action="/api/library/scan?metadata=true" onsubmit="fetch(this.action,{{method:'POST'}}).then(()=>location.reload());return false">
+<button title="{e(t('ui.scan_metadata_help'))}">{e(t('ui.scan_metadata'))}</button></form></div>
 {status_html}
 <h2>{e(t('ui.logs'))}</h2>
 <p class=links><a href="/?log=INFO">{e(t('ui.logs_all'))}</a> <a href="/?log=WARNING">{e(t('ui.logs_problems'))}</a></p>

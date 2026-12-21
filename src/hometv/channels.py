@@ -27,6 +27,8 @@ from typing import Any
 import regex
 import yaml
 
+from . import certification
+
 log = logging.getLogger(__name__)
 
 ORDERS = {"interleave", "sequential", "shuffle"}
@@ -39,6 +41,7 @@ DEFAULT_ACROSS_HOURS = 3.0
 RULE_FIELDS = {
     "category", "tag", "series", "title", "path", "genre", "aspect", "color_standard",
     "hdr", "interlaced", "year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
+    "certification", "age_min", "age_max", "has_certification",
     "video_codec", "container", "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps",
     # Work without any .nfo files: folders and file names, file facts.
     "folder", "filename", "path_regex", "filename_regex", "kind", "has_nfo",
@@ -67,6 +70,11 @@ EXAMPLE_CONFIG = """\
 #   genre           genre from .nfo files (Kodi/Jellyfin), e.g. Comedy
 #   tag             also matches <tag> entries from .nfo files
 #   rating_min, rating_max   rating from .nfo files (0-10)
+#   certification   age rating from .nfo files, e.g. "FSK 12" or [PG, PG-13]
+#   age_max, age_min   limit by age over all rating systems: age_max: 12
+#                   covers FSK 0/6/12 as well as G, PG and PG-13. Videos
+#                   without an age rating never match.
+#   has_certification  true / false: has an age rating
 #   aspect          "4:3" or "16:9" (as detected from the file)
 #   color_standard  bt601, bt709 or bt2020
 #   hdr, interlaced true / false
@@ -83,7 +91,7 @@ EXAMPLE_CONFIG = """\
 #                   matches anywhere), e.g. "720p|1080p" or "German|Deutsch"
 #   kind            episode (series/season/episode found) or movie
 #   season_from, season_to, episode_from, episode_to   from S01E02 / 1x02
-#   has_nfo         true / false: has .nfo details (plot, genre or rating)
+#   has_nfo         true / false: has .nfo details (plot, genre, rating or age rating)
 #   min_size_mb, max_size_mb   file size
 #   file_date_from, file_date_to   file date, "2024-06-01"
 #   newer_than_days, older_than_days   file date relative to today
@@ -258,6 +266,8 @@ class Item:
     genres: tuple[str, ...] = ()
     poster: str | None = None
     rating: float | None = None
+    certifications: tuple[str, ...] = ()  # age ratings, e.g. "FSK 12"
+    min_age: int | None = None
     video_codec: str | None = None
     bitrate_kbps: int | None = None
     tags: tuple[str, ...] = ()
@@ -281,7 +291,8 @@ class Item:
             "category": self.category, "tags": list(self.tags), "series": self.series, "title": self.title,
             "relpath": self.relpath, "genres": list(self.genres), "aspect": self.aspect,
             "color_standard": self.color_standard, "hdr": self.hdr, "interlaced": self.interlaced,
-            "year": self.year, "rating": self.rating, "duration": self.duration, "height": self.height,
+            "year": self.year, "rating": self.rating,
+            "certifications": list(self.certifications), "min_age": self.min_age, "duration": self.duration, "height": self.height,
             "width": self.width, "video_codec": self.video_codec, "bitrate_kbps": self.bitrate_kbps,
             "season": self.season, "episode": self.episode, "plot": self.plot, "size": self.size, "mtime": self.mtime,
             "audio_streams": [dict(a) for a in self.audio_streams],
@@ -301,6 +312,7 @@ class Item:
             audio_streams=tuple(tuple(sorted(a.items())) for a in (m.get("audio_streams") or [])),
             subtitle_streams=tuple(tuple(sorted(a.items())) for a in (m.get("subtitle_streams") or [])),
             plot=m.get("plot"), genres=tuple(m.get("genres") or ()), poster=m.get("poster"), rating=m.get("rating"),
+            certifications=tuple(m.get("certifications") or ()), min_age=m.get("min_age"),
             video_codec=m.get("video_codec"), bitrate_kbps=m.get("bitrate_kbps"),
             tags=tuple(m.get("tags") or ()) + tuple(m.get("nfo_tags") or ()),
             content_id=m.get("content_id"), size=m.get("size") or 0, mtime=m.get("mtime") or 0.0,
@@ -513,6 +525,32 @@ def _date(value: Any) -> float:
     return _dt.datetime.strptime(str(value).strip(), "%Y-%m-%d").timestamp()
 
 
+def rule_values(media: list[dict]) -> dict[str, list[dict]]:
+    """What the library offers for rule fields with a manageable set of
+    values, most frequent first: {field: [{"value": ..., "count": ...}]}."""
+    found: dict[str, Counter] = {k: Counter() for k in (
+        "category", "genre", "certification", "video_codec", "container", "audio_language", "subtitle_language")}
+    ages: dict[str, int | None] = {}
+    for m in media:
+        found["category"].update({m.get("category")})
+        found["genre"].update(set(m.get("genres") or ()))
+        found["certification"].update(set(m.get("certifications") or ()))
+        for label in m.get("certifications") or ():
+            ages[label] = certification.parse(label)[1]
+        found["video_codec"].update({m.get("video_codec")})
+        found["container"].update({PurePosixPath(m.get("relpath") or "").suffix.lower().lstrip(".")})
+        for key in ("audio", "subtitle"):
+            found[f"{key}_language"].update({s.get("language") for s in m.get(f"{key}_streams") or ()})
+
+    def order(key: str, value: str, count: int) -> tuple:
+        if key == "certification":  # youngest first, unknown ages last
+            return (ages[value] if ages[value] is not None else 99, value)
+        return (-count, value.casefold())
+
+    return {key: [{"value": v, "count": n} for v, n in sorted(
+        ((v, n) for v, n in counter.items() if v), key=lambda vn: order(key, *vn))] for key, counter in found.items()}
+
+
 def _has_language(want: Any, streams) -> bool:
     langs = {str(w).casefold() for w in _as_list(want)}
     for st in streams or ():
@@ -533,6 +571,13 @@ def _field_match(key: str, want: Any, m: dict) -> bool:
         return _text_match(want, [m.get("relpath")])
     if key == "genre":
         return _text_match(want, list(m.get("genres") or []))
+    if key == "certification":
+        return _text_match([certification.normalize(str(w)) for w in _as_list(want)], list(m.get("certifications") or []))
+    if key in {"age_min", "age_max"}:
+        age = m.get("min_age")
+        return age is not None and (age >= float(want) if key == "age_min" else age <= float(want))
+    if key == "has_certification":
+        return bool(m.get("certifications")) == _truthy(want)
     if key == "aspect":
         return m.get("aspect") in [str(a) for a in _as_list(want)]
     if key in {"hdr", "interlaced"}:
@@ -566,7 +611,7 @@ def _field_match(key: str, want: Any, m: dict) -> bool:
         episode = m.get("episode") is not None or bool(m.get("series"))
         return ("episode" if episode else "movie") in [str(k).lower() for k in _as_list(want)]
     if key == "has_nfo":
-        described = bool(m.get("plot") or m.get("genres") or m.get("rating") is not None)
+        described = bool(m.get("plot") or m.get("genres") or m.get("rating") is not None or m.get("certifications"))
         return described == _truthy(want)
     if key in {"season_from", "season_to", "episode_from", "episode_to"}:
         value = m.get("season" if key.startswith("season") else "episode")
@@ -619,7 +664,7 @@ def matches(rule: dict, m: dict) -> bool:
 
 # --- config --------------------------------------------------------------
 
-_NUMERIC = {"year_from", "year_to", "rating_min", "rating_max", "min_minutes", "max_minutes",
+_NUMERIC = {"year_from", "year_to", "rating_min", "rating_max", "age_min", "age_max", "min_minutes", "max_minutes",
             "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps",
             "season_from", "season_to", "episode_from", "episode_to", "min_size_mb", "max_size_mb",
             "newer_than_days", "older_than_days"}

@@ -29,7 +29,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve", help="run the HTTP service")
-    sub.add_parser("scan", help="scan the media folders once")
+    sc = sub.add_parser("scan", help="scan the media folders once")
+    sc.add_argument("--metadata", action="store_true", help="read all .nfo files again, even unchanged ones")
     ls = sub.add_parser("list", help="print the library")
     ls.add_argument("--aspect", choices=["4:3", "16:9"])
     ls.add_argument("--json", action="store_true")
@@ -49,7 +50,8 @@ def main(argv: list[str] | None = None) -> int:
 
     conn = db.connect(settings.db_path)
     if args.command == "scan":
-        print(json.dumps(scan(conn, settings.media_dirs, ffprobe=settings.ffprobe, workers=settings.scan_workers).as_dict()))
+        print(json.dumps(scan(conn, settings.media_dirs, ffprobe=settings.ffprobe, workers=settings.scan_workers,
+                              refresh_metadata=args.metadata).as_dict()))
     elif args.command == "stats":
         print(json.dumps(db.stats(conn), indent=2, ensure_ascii=False))
     elif args.command == "list":

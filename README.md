@@ -136,7 +136,32 @@ media/
 
 ### NFO files and artwork
 
-If your library was organised with Kodi, Jellyfin, Emby, tinyMediaManager, Sonarr or Radarr, HomeTV also reads their `.nfo` files: `<video>.nfo` or `movie.nfo` (title, plot, year, genres, rating, season/episode) and `tvshow.nfo` in a series folder (series name, genres, plot). Posters come from `<video>-poster.jpg`, `<video>-thumb.jpg`, `poster.jpg`, `folder.jpg` or `cover.jpg`, or from a poster URL in the NFO. NFO values win over what the file name suggests. All of it shows up in the program guide, and genres can be used in channel rules (`genre: Comedy`). Changed NFO or artwork files are picked up on the next scan.
+If your library was organised with Kodi, Jellyfin, Emby, tinyMediaManager, Sonarr or Radarr, HomeTV also reads their `.nfo` files: `<video>.nfo` or `movie.nfo` (title, plot, year, genres, age rating, rating, season/episode) and `tvshow.nfo` in a series folder (series name, genres, age rating, plot). Posters come from `<video>-poster.jpg`, `<video>-thumb.jpg`, `poster.jpg`, `folder.jpg` or `cover.jpg`, or from a poster URL in the NFO. NFO values win over what the file name suggests. All of it shows up in the program guide, and genres can be used in channel rules (`genre: Comedy`).
+
+New and changed NFO files, artwork and subtitle files are picked up on the next scan (hourly, or "Scan library now" on the web page), also for videos that are already in the library. Only these small files are read again, not the videos. "Read all .nfo files again" (or `hometv scan --metadata`) does that for the whole library. The web page shows how many videos have a genre and an age rating, and warns when NFO files cannot be read because of missing permissions.
+
+#### Age ratings (FSK, MPAA)
+
+`<mpaa>` and `<certification>` are understood in every notation tinyMediaManager writes: `FSK 12`, `Rated PG-13`, `DE: FSK 12`, `Germany: FSK 12`, `DE_FSK12` or `DE:FSK 12 / DE:FSK12 / DE:12 / DE:ab 12`. An episode without its own rating uses the one of its series. There are two ways to use them in channel rules:
+
+```yaml
+include:
+  - {age_max: 12}                          # FSK 0, 6, 12 and G, PG, PG-13, TV-Y, TV-G, TV-PG ...
+  - {certification: [FSK 16, "TV-MA"]}     # exactly these ratings
+```
+
+`age_max` and `age_min` compare ratings of different countries by age:
+
+| Age | FSK | MPAA | US TV |
+|---|---|---|---|
+| 0 | FSK 0 | G | TV-Y, TV-G |
+| 6 | FSK 6 | PG | TV-Y7, TV-PG |
+| 12 | FSK 12 | PG-13 | |
+| 14 | | | TV-14 |
+| 16 | FSK 16 | R | |
+| 18 | FSK 18 | NC-17 | TV-MA |
+
+Ratings of other countries count with the number they contain (`GB 15` is 15). If a file has several ratings, the first one decides. Videos without an age rating match neither `age_max` nor `age_min`, so nothing unrated slips into a kids' channel. Find them with `has_certification: false`.
 
 ## Channels
 
@@ -190,6 +215,9 @@ include:
 | `genre` | genre from `.nfo` files |
 | `tag` | also `<tag>` entries from `.nfo` files |
 | `rating_min`, `rating_max` | rating from `.nfo` files (0–10) |
+| `certification` | age rating from `.nfo` files, e.g. `FSK 12` or `[PG, PG-13]` |
+| `age_max`, `age_min` | age rating at most / at least, across FSK, MPAA and others (see [age ratings](#age-ratings-fsk-mpaa)) |
+| `has_certification` | `true` / `false`: has an age rating |
 | `aspect` | `4:3` or `16:9` as detected |
 | `color_standard` | `bt601`, `bt709`, `bt2020` |
 | `hdr`, `interlaced` | `true` / `false` |
@@ -209,7 +237,7 @@ Many files have no `.nfo` or other description. These fields only look at folder
 | `path_regex`, `filename_regex` | regular expression, case-insensitive, matches anywhere, e.g. `720p\|1080p` |
 | `kind` | `episode` (series or episode number found) or `movie` |
 | `season_from`, `season_to`, `episode_from`, `episode_to` | from `S01E02`, `1x02` or `.nfo` |
-| `has_nfo` | `true` / `false`: has `.nfo` details (plot, genre or rating) |
+| `has_nfo` | `true` / `false`: has `.nfo` details (plot, genre, rating or age rating) |
 | `min_size_mb`, `max_size_mb` | file size |
 | `file_date_from`, `file_date_to` | file date, e.g. `2024-06-01` |
 | `newer_than_days`, `older_than_days` | file date relative to today ("recently added") |
@@ -456,7 +484,8 @@ Do not expose HomeTV directly to the internet; put it behind a VPN or a reverse 
 | `/logo/<number>.svg` | generated channel logo |
 | `/poster/<media id>` | local artwork of a video |
 | `/api/channels`, `/api/channels/<n>/schedule?hours=6` | channels and schedule as JSON |
-| `/api/library`, `/api/library/stats`, `POST /api/library/scan` | library |
+| `/api/library`, `/api/library/stats`, `POST /api/library/scan` | library (`scan?metadata=true` reads all `.nfo` files again) |
+| `/api/library/values` | genres, age ratings, codecs, ... found in the library |
 | `/channels/edit`, `GET/PUT /api/channels/config`, `POST /api/channels/preview` | channel editor |
 | `/api/status`, `/api/logs?level=WARNING` | encoder, active channels, recent log lines |
 | `/docs` | interactive API documentation |
