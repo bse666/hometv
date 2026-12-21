@@ -44,6 +44,7 @@ LABEL_KEYS = [
     "effects", "effects_help", "channel_effects", "fx_mode", "fx_noise", "fx_logo", "fx_logo_text", "fx_logo_image",
     "fx_position", "fx_logo_opacity", "fx_off_air", "fx_test_card", "fx_hint", "fx_copy_note", "pos_top-right", "pos_top-left",
     "pos_bottom-right", "pos_bottom-left",
+    "type", "type_normal", "type_teletext", "page_seconds", "teletext_show", "teletext_help",
     "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "no_repeat_across_hours", "duplicates", "val_episode", "val_movie", "dup_skip", "dup_keep", "across_help", "weights", "weights_help", "add_weight", "weight",
 ]
 
@@ -287,7 +288,7 @@ function toData() {
     if (weights.length) ch.weights = weights; else delete ch.weights;
     if (ctc) ch.transcode = ctc; else delete ch.transcode;
     const inc = m.groups.map(toRule).filter(r => Object.keys(r).length);
-    if (inc.length || !ch.template) ch.include = inc; else delete ch.include;
+    if (inc.length || (!ch.template && ch.type !== 'teletext')) ch.include = inc; else delete ch.include;
     const ex = m.excludes.map(toRule).filter(r => Object.keys(r).length);
     if (ex.length) ch.exclude = ex; else delete ch.exclude;
     const blocks = m.blocks.map(b => { const o = {...b}; delete o.groups; const inc = b.groups.map(toRule).filter(r => Object.keys(r).length);
@@ -378,6 +379,7 @@ const openSecs = new Set(['basics', 'content']);
 function chName(ch) { return ch.name || (stats[ch.number] || {}).name || C.templates.channel_labels[ch.template] || L.no_name; }
 function chSub(m) {
   const st = stats[m.raw.number];
+  if (st && st.type === 'teletext') return L.type_teletext;
   if (st) return st.videos ? `${st.videos} ${L.videos} · ${st.hours} ${L.hours}` : L.empty;
   return m.raw.group || '';
 }
@@ -407,8 +409,17 @@ function channelHtml(ci) {
   const fxSum = {default: L.br_default, off: L.br_off, own: L.br_own}[m.fx.mode];
   const rotSum = [ch.no_repeat_hours ? `${ch.no_repeat_hours} h` : '', ch.max_in_a_row ? `max ${ch.max_in_a_row}` : '', ch.no_repeat_across_hours !== undefined ? `⇄ ${ch.no_repeat_across_hours} h` : '', ch.duplicates === 'keep' ? L.dup_keep : '', m.weights.length ? count(L.weights, m.weights.length) : ''].filter(Boolean).join(' · ');
   const tcSum = m.tc.raw.default ? L['mode_' + m.tc.raw.default] : L.sum_global;
+  const typeSel = sel_('type', [['', L.type_normal], ['teletext', L.type_teletext]]);
+  if (ch.type === 'teletext') {
+    const show = `<div><label>${esc(L.teletext_show)}</label><input data-act=prop data-c=${ci} data-k=show value="${esc([].concat(ch.show ?? []).join(', '))}"></div>`;
+    return `<div class=chead id=chead>${chead(ci)}</div>` +
+      section('basics', L.sec_basics, L.type_teletext, `<div class=grid>${inp('number', 'number')}${inp('name')}${inp('group')}${typeSel}
+        ${sel_('format', [['', L.default], ['16:9', '16:9'], ['4:3', '4:3']])}${inp('page_seconds', 'number')}</div>
+        <div class="grid wide" style="margin-top:8px">${show}</div><p class="muted small">${esc(L.teletext_help)}</p>`) +
+      `<p style="text-align:right"><button class="x danger" data-act=delchannel data-c=${ci}>${esc(L.remove_channel)}</button></p>`;
+  }
   return `<div class=chead id=chead>${chead(ci)}</div>` +
-    section('basics', L.sec_basics, [ch.group, ch.format].filter(Boolean).join(' · '), `<div class=grid>${inp('number', 'number')}${inp('name')}${inp('group')}
+    section('basics', L.sec_basics, [ch.group, ch.format].filter(Boolean).join(' · '), `<div class=grid>${inp('number', 'number')}${inp('name')}${inp('group')}${typeSel}
       ${sel_('format', [['', L.default], ['auto', L.format_auto], ['16:9', '16:9'], ['4:3', '4:3']])}
       ${sel_('order', opt(['interleave', 'sequential', 'shuffle'], 'order_'))}
       ${sel_('resume', opt(['continuous', 'program_start', 'random'], 'resume_'))}
@@ -489,11 +500,13 @@ function handle(ev, click) {
   if (act === 'prop') {
     const ch = model[d.c].raw;
     if (val === '') delete ch[d.k];
-    else if (d.k === 'number' || d.k === 'no_repeat_hours' || d.k === 'max_in_a_row' || d.k === 'no_repeat_across_hours') ch[d.k] = Number(val);
+    else if (d.k === 'show') { const v = val.split(',').map(x => Number(x.trim())).filter(x => x > 0); if (v.length) ch.show = v; else delete ch.show; }
+    else if (d.k === 'number' || d.k === 'page_seconds' || d.k === 'no_repeat_hours' || d.k === 'max_in_a_row' || d.k === 'no_repeat_across_hours') ch[d.k] = Number(val);
     else if (d.k === 'osd' || d.k === 'requests') ch[d.k] = val === 'true';
     else if (d.k === 'audio_language' || d.k === 'subtitles') { const v = val.split(',').map(s => s.trim()).filter(Boolean); ch[d.k] = v.length === 1 ? v[0] : v; }
     else ch[d.k] = val;
     if (['number', 'name', 'group'].includes(d.k)) { renderSide(); $('chead').innerHTML = chead(Number(d.c)); }
+    if (d.k === 'type' && ev.type === 'change') render();
     return;
   }
   if (act === 'bprop') { const b = model[d.c].blocks[d.b]; if (val === '') delete b[d.k]; else b[d.k] = d.k === 'start' || d.k === 'end' ? timeVal(val) : val; return; }
@@ -583,9 +596,9 @@ function show(d) {
   if (!d.ok) { msg(`<span class=error>${esc(d.error || d.detail)}</span>`); $('out').innerHTML = ''; return; }
   stats = Object.fromEntries(d.channels.map(c => [c.number, c]));
   $('out').innerHTML = d.channels.map(c => `<div class=card style="border-left-color:${colour(c.number)}" data-sel="${model.findIndex(m => m.raw.number === c.number)}"><b>${c.number} · ${esc(c.name)}</b> <span class=muted>` +
-    (c.videos ? `${c.videos} ${esc(L.videos)}, ${c.hours} ${esc(L.hours)} · ${esc(c.format)}` : esc(L.empty)) +
-    `</span><div class=muted>${c.sample.map(esc).join(' · ')}</div>` +
-    (c.transcode ? `<div class=muted>${c.transcode.transcode} ${esc(L.transcoded)} · ${c.transcode.copy} ${esc(L.passed_through)}</div>` : '') +
+    (c.type === 'teletext' ? esc(L.type_teletext) : c.videos ? `${c.videos} ${esc(L.videos)}, ${c.hours} ${esc(L.hours)} · ${esc(c.format)}` : esc(L.empty)) +
+    `</span>` + (c.type === 'teletext' ? '' : `<div class=muted>${c.sample.map(esc).join(' · ')}</div>`) +
+    (c.transcode && c.type !== 'teletext' ? `<div class=muted>${c.transcode.transcode} ${esc(L.transcoded)} · ${c.transcode.copy} ${esc(L.passed_through)}</div>` : '') +
     (c.blocks || []).map(b => `<div class=muted>▸ ${esc(b.time)} ${esc(b.name || '')}: ${b.videos} ${esc(L.videos)}</div>`).join('') + '</div>').join('');
   if (mode === 'form') render();
 }
