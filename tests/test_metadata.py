@@ -94,3 +94,159 @@ def test_external_subtitle_files(tmp_path):
     assert subs["Film.ger.forced.srt"]["forced"] and subs["Film.ger.forced.srt"]["language"] == "ger"
     assert subs["Film.srt"]["language"] is None
     assert subs["Film.en.sdh.ass"]["language"] == "en"
+
+
+# As written by tinyMediaManager (shortened).
+TMM_MOVIE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--created on 2026-12-20 20:15:00 - tinyMediaManager 5.1-->
+<movie>
+  <title>Das Boot</title>
+  <originaltitle>Das Boot</originaltitle>
+  <year>1981</year>
+  <ratings><rating default="true" max="10" name="themoviedb"><value>8.1</value><votes>2000</votes></rating></ratings>
+  <mpaa>DE:FSK 12 / DE:FSK12 / DE:12 / DE:ab 12</mpaa>
+  <certification>DE:FSK 12 / DE:FSK12 / DE:12 / DE:ab 12</certification>
+  <genre>Kriegsfilm</genre>
+  <genre>Drama</genre>
+</movie>"""
+
+
+def test_tmm_age_rating_and_episode_fallback(tmp_path):
+    root = tmp_path / "media"
+    film = write(root / "Filme/Das Boot.mkv")
+    write(root / "Filme/Das Boot.NFO", TMM_MOVIE)  # upper-case extension
+    md = read_metadata(find_sidecars(film, root))
+    assert (md.genres, md.certifications, md.min_age) == (["Kriegsfilm", "Drama"], ["FSK 12"], 12)
+    ep = write(root / "TV/Star Trek/Season 1/st.s01e06.mkv")
+    nfo = write(ep.with_suffix(".nfo"), EPISODE)
+    write(root / "TV/Star Trek/tvshow.nfo", SHOW.replace("<plot>", "<mpaa>TV-PG</mpaa><plot>"))
+    assert read_metadata(find_sidecars(ep, root)).certifications == ["TV-PG"]
+    nfo.write_text(EPISODE.replace("<plot>", "<mpaa>TV-14</mpaa><plot>"))
+    md = read_metadata(find_sidecars(ep, root))
+    assert (md.certifications, md.min_age) == (["TV-14"], 14)
+
+
+def test_sloppy_nfo_and_split_films(tmp_path):
+    root = tmp_path / "media"
+    parts = [write(root / f"Films/Tom.cd{n}.avi") for n in (1, 2)]
+    write(root / "Films/Tom.nfo", "<movie><title>Tom & Jerry&nbsp;\x0b</title><genre>Animation / Family</genre></movie>")
+    for part in parts:
+        md = read_metadata(find_sidecars(part, root))
+        assert md.title.startswith("Tom & Jerry") and md.genres == ["Animation", "Family"]
+
+
+@needs_ffmpeg
+def test_new_nfo_is_read_without_probing_again(tmp_path, monkeypatch):
+    from hometv import scanner
+
+    root = tmp_path / "media"
+    make_video(root / "Filme/x.mp4", "320x240")
+    show = make_video(root / "Serien/Show/Staffel 1/Show S01E01.mp4", "320x240")
+    write(show.with_suffix(".de.srt"), "1\n")
+    conn = db.connect(tmp_path / "db.sqlite3")
+    scan(conn, [root])
+    before = {m["relpath"]: m for m in db.list_media(conn)}
+
+    def no_probe(*a, **k):
+        raise AssertionError("must not probe unchanged videos")
+    monkeypatch.setattr(scanner, "probe", no_probe)
+    write(root / "Filme/x.nfo", TMM_MOVIE)
+    write(root / "Serien/Show/tvshow.nfo", SHOW)
+    r = scan(conn, [root])
+    assert (r.updated, r.unchanged, r.failed) == (2, 0, 0)
+    after = {m["relpath"]: m for m in db.list_media(conn)}
+    film, ep = after["Filme/x.mp4"], after["Serien/Show/Staffel 1/Show S01E01.mp4"]
+    assert film["genres"] == ["Kriegsfilm", "Drama"] and film["certifications"] == ["FSK 12"] and film["min_age"] == 12
+    assert ep["genres"] == ["Science Fiction", "Adventure"]
+    assert [s["language"] for s in ep["subtitle_streams"]] == ["de"]
+    for key in ("id", "duration", "width", "fingerprint", "video_codec", "mtime"):
+        assert film[key] == before["Filme/x.mp4"][key]
+    assert scan(conn, [root]).unchanged == 2
+    assert scan(conn, [root], refresh_metadata=True).updated == 2
+    (root / "Filme/x.nfo").unlink()
+    scan(conn, [root])
+    assert {m["relpath"]: m["genres"] for m in db.list_media(conn)}["Filme/x.mp4"] == []
+
+
+@needs_ffmpeg
+def test_nfo_without_read_permission(tmp_path, monkeypatch):
+    from hometv import metadata
+
+    root = tmp_path / "media"
+    make_video(root / "x.mp4", "64x48")
+    nfo = write(root / "x.nfo", TMM_MOVIE)
+    conn = db.connect(tmp_path / "db.sqlite3")
+    real_access, real_parse = metadata.os.access, metadata._parse_xml
+    monkeypatch.setattr(metadata.os, "access", lambda p, mode: False if Path(p) == nfo else real_access(p, mode))
+    monkeypatch.setattr(metadata, "_parse_xml", lambda p: None if p == nfo else real_parse(p))
+    assert scan(conn, [root]).nfo_unreadable == 1
+    assert db.list_media(conn)[0]["genres"] == []
+    monkeypatch.undo()  # permission fixed: neither size nor time of the file changed
+    r = scan(conn, [root])
+    assert (r.updated, r.nfo_unreadable) == (1, 0) and db.list_media(conn)[0]["genres"] == ["Kriegsfilm", "Drama"]
+
+
+@needs_ffmpeg
+def test_one_bad_file_does_not_stop_the_scan(tmp_path, monkeypatch):
+    from hometv import scanner
+
+    root = tmp_path / "media"
+    for name in "abc":
+        make_video(root / f"{name}.mp4", "64x48")
+    real = scanner.read_metadata
+    conn = db.connect(tmp_path / "db.sqlite3")
+    calls = []
+
+    def flaky(sidecars):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return real(sidecars)
+    monkeypatch.setattr(scanner, "read_metadata", flaky)
+    r = scan(conn, [root], workers=1)
+    assert (r.added, r.failed) == (2, 1)
+    assert scan(conn, [root]).added == 1
+
+
+@needs_ffmpeg
+def test_upgrade_reads_nfo_again_without_probe(tmp_path, monkeypatch):
+    from hometv import scanner
+
+    root = tmp_path / "media"
+    make_video(root / "x.mp4", "64x48")
+    write(root / "x.nfo", TMM_MOVIE)
+    conn = db.connect(tmp_path / "db.sqlite3")
+    scan(conn, [root])
+    with conn:  # as left by version 0.16
+        conn.execute("ALTER TABLE media DROP COLUMN certifications")
+        conn.execute("ALTER TABLE media DROP COLUMN min_age")
+        conn.execute("UPDATE media SET sidecar_sig = 'x.nfo:1:1|-|-'")
+    conn.close()
+    conn = db.connect(tmp_path / "db.sqlite3")
+    monkeypatch.setattr(scanner, "probe", None)
+    assert scan(conn, [root]).updated == 1
+    assert db.list_media(conn)[0]["certifications"] == ["FSK 12"]
+
+
+@needs_ffmpeg
+def test_api_values_and_metadata_scan(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from hometv.app import create_app
+    from hometv.config import Settings
+
+    make_video(tmp_path / "media/Filme/x.mp4", "64x48", seconds=2)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/channels.yaml").write_text("channels: [{number: 1, name: Kinder, include: [{age_max: 12}]}]")
+    settings = Settings(media_dirs=[tmp_path / "media"], data_dir=tmp_path / "data", scan_interval_minutes=0)
+    with TestClient(create_app(settings)) as client:
+        client.post("/api/library/scan")
+        assert client.get("/api/channels").json()["channels"] == []
+        write(tmp_path / "media/Filme/x.nfo", TMM_MOVIE)
+        assert client.post("/api/library/scan").json()["updated"] == 1
+        assert [c["name"] for c in client.get("/api/channels").json()["channels"]] == ["Kinder"]
+        values = client.get("/api/library/values").json()
+        assert {"value": "Kriegsfilm", "count": 1} in values["genre"]
+        assert values["certification"] == [{"value": "FSK 12", "count": 1}]
+        assert client.post("/api/library/scan?metadata=true").json()["updated"] == 1
+        assert "metadata=true" in client.get("/").text

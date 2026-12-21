@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS media (
     nfo_tags        TEXT,
     poster          TEXT,
     rating          REAL,
+    certifications  TEXT,
+    min_age         INTEGER,
     sidecar_sig     TEXT,
     bitrate_kbps    INTEGER,
     fingerprint     TEXT,
@@ -68,7 +70,8 @@ COLUMNS = [
     "series", "season", "episode", "year", "duration", "width", "height",
     "display_aspect", "aspect", "video_codec", "fps", "color_primaries",
     "color_transfer", "color_space", "color_range", "color_standard", "hdr",
-    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "nfo_tags", "poster", "rating", "sidecar_sig", "bitrate_kbps", "fingerprint", "error",
+    "interlaced", "audio_streams", "subtitle_streams", "plot", "genres", "nfo_tags", "poster", "rating", "certifications", "min_age",
+    "sidecar_sig", "bitrate_kbps", "fingerprint", "error",
 ]
 
 # Columns added after the first release: name -> SQL type.
@@ -81,12 +84,14 @@ _MIGRATIONS = {
     "nfo_tags": "TEXT",
     "poster": "TEXT",
     "rating": "REAL",
+    "certifications": "TEXT",
+    "min_age": "INTEGER",
     "sidecar_sig": "TEXT",
     "bitrate_kbps": "INTEGER",
     "fingerprint": "TEXT",
 }
 # New columns the scanner fills on its own, without probing every file again.
-_NO_REPROBE = {"fingerprint"}
+_NO_REPROBE = {"fingerprint", "certifications", "min_age"}
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
@@ -139,16 +144,43 @@ def get_media(conn: sqlite3.Connection, media_id: int) -> dict | None:
     return row_to_dict(row) if row else None
 
 
-def upsert(conn: sqlite3.Connection, record: dict) -> None:
+_LISTS = ("tags", "genres", "nfo_tags", "certifications")
+_FLAGS = ("hdr", "interlaced")
+
+
+def _encode(record: dict) -> dict:
+    """Python values -> column values, for the keys that are there."""
     values = dict(record)
-    values["tags"] = json.dumps(values.get("tags") or [], ensure_ascii=False)
-    values["hdr"] = int(bool(values.get("hdr")))
-    values["interlaced"] = int(bool(values.get("interlaced")))
-    values["genres"] = json.dumps(values.get("genres") or [], ensure_ascii=False)
-    values["nfo_tags"] = json.dumps(values.get("nfo_tags") or [], ensure_ascii=False)
+    for key in _LISTS:
+        if key in values:
+            values[key] = json.dumps(values[key] or [], ensure_ascii=False)
+    for key in _FLAGS:
+        if key in values:
+            values[key] = int(bool(values[key]))
     for key in ("audio_streams", "subtitle_streams"):
         if values.get(key) is not None:
             values[key] = json.dumps(values[key])
+    return values
+
+
+def update_fields(conn: sqlite3.Connection, path: str, fields: dict) -> None:
+    """Change some columns of a known file and leave the others alone."""
+    values = {k: v for k, v in _encode(fields).items() if k in COLUMNS and k != "path"}
+    sets = ", ".join(f"{c} = :{c}" for c in values)
+    conn.execute(f"UPDATE media SET {sets}, scanned_at = datetime('now') WHERE path = :path", {**values, "path": path})
+
+
+def subtitle_streams(conn: sqlite3.Connection, path: str) -> list[dict]:
+    row = conn.execute("SELECT subtitle_streams FROM media WHERE path = ?", (path,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else []
+
+
+def failed_paths(conn: sqlite3.Connection) -> set[str]:
+    return {r["path"] for r in conn.execute("SELECT path FROM media WHERE error IS NOT NULL")}
+
+
+def upsert(conn: sqlite3.Connection, record: dict) -> None:
+    values = _encode({**dict.fromkeys(_LISTS + _FLAGS), **record})
     row = {c: values.get(c) for c in COLUMNS}
     placeholders = ", ".join(f":{c}" for c in COLUMNS)
     updates = ", ".join(f"{c}=excluded.{c}" for c in COLUMNS if c != "path")
@@ -171,6 +203,7 @@ def row_to_dict(row: sqlite3.Row) -> dict:
     d["audio_streams"] = json.loads(d["audio_streams"]) if d.get("audio_streams") else []
     d["genres"] = json.loads(d["genres"]) if d.get("genres") else []
     d["nfo_tags"] = json.loads(d["nfo_tags"]) if d.get("nfo_tags") else []
+    d["certifications"] = json.loads(d["certifications"]) if d.get("certifications") else []
     d["subtitle_streams"] = json.loads(d["subtitle_streams"]) if d.get("subtitle_streams") else []
     return d
 
@@ -217,6 +250,10 @@ def stats(conn: sqlite3.Connection) -> dict:
             )
         }
 
+    def filled(column: str) -> int:
+        return conn.execute(
+            f"SELECT COUNT(*) FROM media WHERE error IS NULL AND COALESCE({column}, '[]') != '[]'").fetchone()[0]
+
     return {
         "files": total["n"],
         "hours": round(total["secs"] / 3600, 1),
@@ -225,6 +262,8 @@ def stats(conn: sqlite3.Connection) -> dict:
         "by_category": group("category"),
         "by_color_standard": group("color_standard"),
         "by_video_codec": group("video_codec"),
+        "with_genre": filled("genres"),
+        "with_certification": filled("certifications"),
         "hdr": conn.execute("SELECT COUNT(*) FROM media WHERE hdr = 1 AND error IS NULL").fetchone()[0],
     }
 

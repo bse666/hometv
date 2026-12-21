@@ -14,17 +14,18 @@ from .i18n import Translator
 from .templates import catalog
 from .transcode import BUILTIN_PROFILES, MODES, PRESETS
 
-TEXT_FIELDS = ["category", "tag", "folder", "filename", "genre", "series", "title", "path", "color_standard",
+TEXT_FIELDS = ["category", "tag", "folder", "filename", "genre", "certification", "series", "title", "path", "color_standard",
                "video_codec", "container", "audio_language", "subtitle_language"]
 # Taken as typed (no splitting at commas): regular expressions and dates.
 RAW_FIELDS = ["path_regex", "filename_regex", "file_date_from", "file_date_to"]
 NUMBER_FIELDS = ["year_from", "year_to", "season_from", "season_to", "episode_from", "episode_to",
-                 "rating_min", "rating_max", "min_minutes", "max_minutes",
+                 "age_max", "age_min", "rating_min", "rating_max", "min_minutes", "max_minutes",
                  "min_height", "max_height", "min_bitrate_kbps", "max_bitrate_kbps", "min_size_mb", "max_size_mb",
                  "newer_than_days", "older_than_days"]
-CHOICE_FIELDS = {"kind": ["episode", "movie"], "aspect": ["4:3", "16:9"], "hdr": ["true", "false"],
+AGES = ["0", "6", "12", "16", "18"]
+CHOICE_FIELDS = {"age_max": AGES, "age_min": AGES, "has_certification": ["true", "false"], "kind": ["episode", "movie"], "aspect": ["4:3", "16:9"], "hdr": ["true", "false"],
                  "interlaced": ["true", "false"], "has_nfo": ["true", "false"]}
-BOOL_FIELDS = ["hdr", "interlaced", "has_nfo"]
+BOOL_FIELDS = ["hdr", "interlaced", "has_nfo", "has_certification"]
 
 LABEL_KEYS = [
     "title", "help", "preview", "save", "saved", "back", "videos", "hours", "empty", "tab_form", "tab_yaml",
@@ -45,7 +46,7 @@ LABEL_KEYS = [
     "fx_position", "fx_logo_opacity", "fx_off_air", "fx_test_card", "fx_hint", "fx_copy_note", "pos_top-right", "pos_top-left",
     "pos_bottom-right", "pos_bottom-left",
     "type", "type_normal", "type_teletext", "page_seconds", "teletext_show", "teletext_help",
-    "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "no_repeat_across_hours", "duplicates", "val_episode", "val_movie", "dup_skip", "dup_keep", "across_help", "weights", "weights_help", "add_weight", "weight",
+    "no_name", "no_channels", "sum_groups", "sum_excludes", "sum_global", "remove_channel", "no_repeat_hours", "max_in_a_row", "no_repeat_across_hours", "duplicates", "val_episode", "val_movie", "dup_skip", "dup_keep", "values_none", "age_0", "age_6", "age_12", "age_16", "age_18", "across_help", "weights", "weights_help", "add_weight", "weight",
 ]
 
 
@@ -75,6 +76,9 @@ input,select{font:inherit;width:100%;box-sizing:border-box;padding:6px 8px;borde
 .group{border-left:3px solid var(--accent);padding:6px 10px;margin:8px 0;background:var(--bg);border-radius:6px}
 .cond{display:grid;grid-template-columns:200px 90px 1fr 32px;gap:6px;margin:4px 0;align-items:center}
 .sep{font-size:12px;font-weight:700;color:var(--accent);margin:2px 0}
+.vals{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px;max-height:132px;overflow:auto;margin:0 0 4px}
+.val{font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+.val.on{background:var(--accent);border-color:var(--accent);color:#fff}.val small{opacity:.65}
 .x{padding:2px 8px}.small{font-size:12px}h3{margin:16px 0 4px;font-size:14px}
 .block{border:1px dashed var(--line);border-radius:8px;padding:8px;margin:8px 0}
 .warn{border-left:3px solid #d97706;background:color-mix(in srgb,#d97706 12%,transparent);padding:6px 10px;border-radius:6px;font-size:12px;white-space:pre-line}
@@ -133,7 +137,8 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 for (const [id, key] of [['back','back'],['title','title'],['help','help'],['tab-form','tab_form'],['tab-yaml','tab_yaml'],
   ['form-note','form_note'],['add-channel','add_channel'],['preview','preview'],['save','save']]) $(id).textContent = (id==='back'?'← ':'') + L[key];
 let data = {channels: []}, mode = 'form';
-const FIELDS = [...C.text, ...C.raw, ...C.number, ...Object.keys(C.choice)];
+const FIELDS = [...new Set([...C.text, ...C.raw, ...C.number, ...Object.keys(C.choice)])];
+const FIRST = {age_max: '12', age_min: '16'};  // preselected instead of the first choice
 const isField = k => FIELDS.includes(k);
 
 // ---- rule <-> conditions -------------------------------------------------
@@ -308,9 +313,26 @@ function condRow(path, c, i) {
   if (c.complex) return `<div class=cond><span class="muted small" style="grid-column:1/-2">${esc(L.complex)}: <code>${esc(JSON.stringify(c.complex))}</code></span><button class=x data-act=delcond data-path="${path}" data-i=${i}>×</button></div>`;
   const fieldSel = select(FIELDS.map(f => [f, F[f]]), c.field, `data-act=field data-path="${path}" data-i=${i}`);
   const notSel = select([['0', '='], ['1', L.is_not]], c.not ? '1' : '0', `data-act=not data-path="${path}" data-i=${i}`);
-  const input = C.choice[c.field] ? select(C.choice[c.field].map(v => [v, v === 'true' ? L.yes : v === 'false' ? L.no : L['val_' + v] ?? v]), c.value, `data-act=value data-path="${path}" data-i=${i}`)
+  const choices = C.choice[c.field] && [...new Set([...C.choice[c.field], ...(c.value === '' ? [] : [String(c.value)])])];
+  const label = v => c.field.startsWith('age_') ? L['age_' + v] ?? v : v === 'true' ? L.yes : v === 'false' ? L.no : L['val_' + v] ?? v;
+  const input = choices ? select(choices.map(v => [v, label(v)]), c.value, `data-act=value data-path="${path}" data-i=${i}`)
     : `<input data-act=value data-path="${path}" data-i=${i} value="${esc(c.value)}" ${C.number.includes(c.field) ? 'type=number step=any' : ''}>`;
-  return `<div class=cond>${fieldSel}${notSel}${input}<button class=x data-act=delcond data-path="${path}" data-i=${i}>×</button></div>`;
+  return `<div class=cond>${fieldSel}${notSel}${input}<button class=x data-act=delcond data-path="${path}" data-i=${i}>×</button>${valuesHtml(path, c, i)}</div>`;
+}
+// Values found in the library, to click instead of typing them.
+let libValues = {};
+const parts = s => String(s ?? '').split(',').map(x => x.trim()).filter(Boolean);
+const fold = s => s.toLowerCase();
+function valuesHtml(path, c, i) {
+  const offered = libValues[c.field];
+  if (!offered) return '';
+  if (!offered.length) return `<div class="vals muted small">${esc(L.values_none)}</div>`;
+  const on = new Set(parts(c.value).map(fold));
+  return `<div class=vals>` + offered.map(o => `<button class="val${on.has(fold(o.value)) ? ' on' : ''}" data-act=pick data-path="${path}" data-i=${i} data-v="${esc(o.value)}">${esc(o.value)} <small>${o.count}</small></button>`).join('') + '</div>';
+}
+function pick(c, v) {
+  const now = parts(c.value), rest = now.filter(x => fold(x) !== fold(v));
+  c.value = (rest.length < now.length ? rest : [...now, v]).join(', ');
 }
 function groupsHtml(path, groups) {
   return groups.map((g, gi) => `${gi ? `<div class=sep>${esc(L.or)}</div>` : ''}<div class=group>` +
@@ -490,7 +512,8 @@ function timeVal(v) { return v ? v.slice(0, 5) : ''; }
 document.addEventListener('input', ev => handle(ev, false));
 document.addEventListener('change', ev => handle(ev, false));
 document.addEventListener('click', ev => {
-  if (ev.target.dataset.act) { handle(ev, true); return; }
+  const target = ev.target.closest('.val') || ev.target;
+  if (target.dataset.act) { handle({target, type: ev.type}, true); return; }
   const nav = ev.target.closest('[data-sel]'); if (nav) choose(nav.dataset.sel);
 });
 function handle(ev, click) {
@@ -533,10 +556,11 @@ function handle(ev, click) {
     if (ev.type === 'change' && d.k === 'name') render();
     return;
   }
-  if (act === 'field') { const c = resolve(d.path)[d.i]; c.field = val; c.value = C.choice[val] ? C.choice[val][0] : ''; render(); return; }
+  if (act === 'field') { const c = resolve(d.path)[d.i]; c.field = val; c.value = C.choice[val] ? FIRST[val] ?? C.choice[val][0] : ''; render(); return; }
   if (act === 'not') { resolve(d.path)[d.i].not = val === '1'; return; }
   if (act === 'value') { resolve(d.path)[d.i].value = val; return; }
   if (!click) return;
+  if (act === 'pick') pick(resolve(d.path)[d.i], d.v);
   if (act === 'addweight') model[d.c].weights.push({conds: [{field: 'series', value: '', not: false}], weight: 2});
   if (act === 'delweight') model[d.c].weights.splice(Number(d.i), 1);
   if (act === 'addrule') resolve(d.path).rules.push({conds: [{field: 'min_height', value: '1440', not: false}], mode: 'copy', profile: ''});
@@ -612,6 +636,7 @@ async function send(method, url) {
 }
 $('preview').onclick = () => send('POST', '/api/channels/preview');
 $('save').onclick = () => send('PUT', '/api/channels/config');
+fetch('/api/library/values').then(r => r.json()).then(v => { libValues = v; if (mode === 'form' && tcModel) render(); }).catch(() => {});
 fetch('/api/channels/config').then(r => r.json()).then(async d => { $('cfg').value = d.text; if (await yamlToForm()) { sel = model.length ? 0 : 'tc'; render(); } });
 </script>
 </main></body></html>"""
