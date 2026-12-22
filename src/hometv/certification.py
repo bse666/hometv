@@ -99,3 +99,36 @@ def normalize(pattern: str) -> str:
         return pattern
     one = _one(pattern)
     return one[0] if one else pattern
+
+
+# Mildest first, for ratings that share an age step.
+_ORDER = [_key(k) for k in (
+    "FSK 0", "TV-Y", "G", "TV-G", "FSK 6", "TV-Y7", "TV-Y7-FV", "PG", "TV-PG", "FSK 12", "PG-13", "TV-14",
+    "FSK 16", "R", "FSK 18", "TV-MA", "NC-17", "X")]
+
+
+def age_of(label: str) -> int | None:
+    """Minimum age of a label made by ``parse``, e.g. "PG-13" or "GB PG"."""
+    m = re.match(r"^([A-Z]{2}) (.+)$", label)
+    if m and _key(label) not in _US:
+        label = f"{m[1]}: {m[2]}"
+    one = _one(label)
+    return one[1] if one else None
+
+
+def severity(label: str) -> tuple:
+    """Sort key: from harmless to the strictest rating, unknown ones last."""
+    age, key = age_of(label), _key(label)
+    return (age is None, age or 0, _ORDER.index(key) if key in _ORDER else len(_ORDER), label)
+
+
+def describe(label: str, t) -> str:
+    """What a rating means, in the language of ``t`` (a Translator); "" if unknown."""
+    name = f"rating.{_key(label)}"
+    text = t(name)
+    if text != name:
+        return text
+    age = age_of(label)
+    if age is None:
+        return ""
+    return t("rating.any_age") if age == 0 else t("rating.other", age=age)
