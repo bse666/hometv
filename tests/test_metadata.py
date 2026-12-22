@@ -247,6 +247,7 @@ def test_api_values_and_metadata_scan(tmp_path):
         assert [c["name"] for c in client.get("/api/channels").json()["channels"]] == ["Kinder"]
         values = client.get("/api/library/values").json()
         assert {"value": "Kriegsfilm", "count": 1} in values["genre"]
-        assert values["certification"] == [{"value": "FSK 12", "count": 1}]
+        [rating] = values["certification"]
+        assert (rating["value"], rating["count"]) == ("FSK 12", 1) and "12" in rating["hint"]
         assert client.post("/api/library/scan?metadata=true").json()["updated"] == 1
         assert "metadata=true" in client.get("/").text

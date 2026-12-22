@@ -79,6 +79,7 @@ input,select{font:inherit;width:100%;box-sizing:border-box;padding:6px 8px;borde
 .vals{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px;max-height:132px;overflow:auto;margin:0 0 4px}
 .val{font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
 .val.on{background:var(--accent);border-color:var(--accent);color:#fff}.val small{opacity:.65}
+#tip{position:fixed;z-index:20;max-width:min(320px,calc(100vw - 24px));box-sizing:border-box;padding:8px 11px;border-radius:8px;background:var(--fg);color:var(--bg);font-size:13px;line-height:1.4;pointer-events:none;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 .x{padding:2px 8px}.small{font-size:12px}h3{margin:16px 0 4px;font-size:14px}
 .block{border:1px dashed var(--line);border-radius:8px;padding:8px;margin:8px 0}
 .warn{border-left:3px solid #d97706;background:color-mix(in srgb,#d97706 12%,transparent);padding:6px 10px;border-radius:6px;font-size:12px;white-space:pre-line}
@@ -129,6 +130,7 @@ details.sec>.body{padding:0 14px 14px}details.sec>.body>h3:first-child{margin-to
 <section id=panel></section></div></div>
 <div id=yaml-view hidden><textarea id=cfg spellcheck=false></textarea></div>
 <div id=out></div>
+<div id=tip role=tooltip hidden></div>
 <div class="row actions"><button id=preview></button><button id=save></button><span id=msg></span></div>
 <script>
 const C = __CONFIG__, L = C.labels, F = C.fields;
@@ -328,8 +330,21 @@ function valuesHtml(path, c, i) {
   if (!offered) return '';
   if (!offered.length) return `<div class="vals muted small">${esc(L.values_none)}</div>`;
   const on = new Set(parts(c.value).map(fold));
-  return `<div class=vals>` + offered.map(o => `<button class="val${on.has(fold(o.value)) ? ' on' : ''}" data-act=pick data-path="${path}" data-i=${i} data-v="${esc(o.value)}">${esc(o.value)} <small>${o.count}</small></button>`).join('') + '</div>';
+  return `<div class=vals>` + offered.map(o => `<button class="val${on.has(fold(o.value)) ? ' on' : ''}" data-act=pick data-path="${path}" data-i=${i} data-v="${esc(o.value)}"${o.hint ? ` data-tip="${esc(o.hint)}" aria-label="${esc(`${o.value} (${o.count}): ${o.hint}`)}"` : ''}>${esc(o.value)} <small>${o.count}</small></button>`).join('') + '</div>';
 }
+// Tooltips: on hover, on keyboard focus and, on touch screens, after a tap.
+function tip(ev) {
+  const el = ev.target.closest && ev.target.closest('[data-tip]'), box = $('tip');
+  box.hidden = !el;
+  if (!el) return;
+  box.textContent = el.dataset.tip;
+  const r = el.getBoundingClientRect(), b = box.getBoundingClientRect();
+  box.style.left = Math.max(12, Math.min(r.left, innerWidth - b.width - 12)) + 'px';
+  box.style.top = (r.top - b.height - 6 > 0 ? r.top - b.height - 6 : r.bottom + 6) + 'px';
+}
+for (const type of ['mouseover', 'focusin']) document.addEventListener(type, tip);
+document.addEventListener('scroll', () => { $('tip').hidden = true; }, true);
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape') $('tip').hidden = true; });
 function pick(c, v) {
   const now = parts(c.value), rest = now.filter(x => fold(x) !== fold(v));
   c.value = (rest.length < now.length ? rest : [...now, v]).join(', ');
@@ -560,7 +575,16 @@ function handle(ev, click) {
   if (act === 'not') { resolve(d.path)[d.i].not = val === '1'; return; }
   if (act === 'value') { resolve(d.path)[d.i].value = val; return; }
   if (!click) return;
-  if (act === 'pick') pick(resolve(d.path)[d.i], d.v);
+  if (act === 'pick') {
+    pick(resolve(d.path)[d.i], d.v);
+    render();
+    // The button was drawn anew: give it the focus back, which also shows its tooltip.
+    setTimeout(() => {
+      const same = [...document.querySelectorAll('.val')].find(b => b.dataset.path === d.path && b.dataset.i === d.i && b.dataset.v === d.v);
+      if (same) same.focus({preventScroll: true});
+    }, 50);
+    return;
+  }
   if (act === 'addweight') model[d.c].weights.push({conds: [{field: 'series', value: '', not: false}], weight: 2});
   if (act === 'delweight') model[d.c].weights.splice(Number(d.i), 1);
   if (act === 'addrule') resolve(d.path).rules.push({conds: [{field: 'min_height', value: '1440', not: false}], mode: 'copy', profile: ''});

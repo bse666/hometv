@@ -163,6 +163,8 @@ include:
 
 Ratings of other countries count with the number they contain (`GB 15` is 15). If a file has several ratings, the first one decides. Videos without an age rating match neither `age_max` nor `age_min`, so nothing unrated slips into a kids' channel. Find them with `has_certification: false`.
 
+The editor lists the ratings in your library from harmless to strictest, FSK and US ratings together. Hover over one (or tap it) to read what it means.
+
 ## Channels
 
 On first start HomeTV writes `channels.example.yaml` into the data folder. Copy it to `channels.yaml` in the same folder and edit it. Changes are picked up within seconds, no restart needed.

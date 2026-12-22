@@ -75,3 +75,28 @@ def test_rule_values():
     assert v["genre"] == [{"value": "Drama", "count": 2}, {"value": "Komödie", "count": 1}]
     assert [x["value"] for x in v["certification"]] == ["FSK 6", "FSK 16", "Approved"]
     assert v["audio_language"] == [{"value": "ger", "count": 1}] and v["category"][0]["count"] == 2
+
+
+def test_order_from_harmless_to_strictest():
+    import random
+
+    from hometv.certification import severity
+
+    want = ["FSK 0", "TV-Y", "G", "TV-G", "FSK 6", "TV-Y7", "PG", "TV-PG", "GB PG", "FSK 12", "PG-13", "GB 12A",
+            "TV-14", "GB 15", "FSK 16", "R", "FSK 18", "TV-MA", "NC-17", "X", "Approved"]
+    mixed = random.Random(1).sample(want, len(want))
+    assert sorted(mixed, key=severity) == want
+    media = [{"relpath": "a.mkv", "certifications": mixed}]
+    assert [v["value"] for v in rule_values(media)["certification"]] == want
+
+
+def test_every_known_rating_is_described_in_every_language():
+    from hometv.certification import _ORDER, _US, _key, describe
+    from hometv.i18n import Translator, _load, available
+
+    keys = {f"rating.{k}" for k in [*_ORDER, *(_key(label) for label, _ in _US.values())]}
+    for lang in available():
+        assert keys <= set(_load(lang)), lang
+    de = Translator("de")
+    assert "Restricted" in describe("R", de) and "15" in describe("GB 15", de)
+    assert describe("GB U", de) == de("rating.any_age") and describe("Mystery", de) == ""

@@ -530,21 +530,18 @@ def rule_values(media: list[dict]) -> dict[str, list[dict]]:
     values, most frequent first: {field: [{"value": ..., "count": ...}]}."""
     found: dict[str, Counter] = {k: Counter() for k in (
         "category", "genre", "certification", "video_codec", "container", "audio_language", "subtitle_language")}
-    ages: dict[str, int | None] = {}
     for m in media:
         found["category"].update({m.get("category")})
         found["genre"].update(set(m.get("genres") or ()))
         found["certification"].update(set(m.get("certifications") or ()))
-        for label in m.get("certifications") or ():
-            ages[label] = certification.parse(label)[1]
         found["video_codec"].update({m.get("video_codec")})
         found["container"].update({PurePosixPath(m.get("relpath") or "").suffix.lower().lstrip(".")})
         for key in ("audio", "subtitle"):
             found[f"{key}_language"].update({s.get("language") for s in m.get(f"{key}_streams") or ()})
 
     def order(key: str, value: str, count: int) -> tuple:
-        if key == "certification":  # youngest first, unknown ages last
-            return (ages[value] if ages[value] is not None else 99, value)
+        if key == "certification":
+            return certification.severity(value)
         return (-count, value.casefold())
 
     return {key: [{"value": v, "count": n} for v, n in sorted(

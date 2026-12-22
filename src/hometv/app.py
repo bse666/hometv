@@ -15,7 +15,7 @@ import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import __version__, channels as channels_mod, db, duplicates, logbuffer, security, transcode
+from . import __version__, certification, channels as channels_mod, db, duplicates, logbuffer, security, transcode
 from .channels import Channel, ConfigError
 from .config import Settings
 from .address import AddressBook, is_loopback
@@ -237,7 +237,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/library/values")
     def library_values() -> dict:
         """Genres, age ratings, codecs, ... in the library, for picking rule values."""
-        return channels_mod.rule_values(db.list_media(conn))
+        values = channels_mod.rule_values(db.list_media(conn))
+        for v in values["certification"]:
+            v["hint"] = certification.describe(v["value"], t)
+        return values
 
     # --- channels -----------------------------------------------------------
 
