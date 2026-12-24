@@ -6,6 +6,7 @@ import html
 import json
 from datetime import datetime, timedelta
 
+from . import vlc
 from .i18n import Translator
 from .schedule import local_zone
 
@@ -40,7 +41,7 @@ def guide_data(schedules, start: float, end: float, now: float, tz) -> list[dict
 
 
 def render_guide(schedules, t: Translator, style: str, now: float, offset_hours: float = 0.0,
-                 hours: float = 6.0, tz=None) -> str:
+                 hours: float = 6.0, tz=None, base_url: str = "") -> str:
     tz = tz or local_zone()
     start = window_start(now, offset_hours, tz)
     end = start + hours * 3600
@@ -70,8 +71,8 @@ def render_guide(schedules, t: Translator, style: str, now: float, offset_hours:
                 f"<b>{e(p['title'])}</b><small>{e(p['time'])}</small></button>"
             )
         body.append(
-            f"<div class=row><div class=chan><img src='/logo/{r['number']}.svg' alt=''>"
-            f"<span>{e(r['name'])}</span></div><div class=track>{''.join(cells)}</div></div>"
+            f"<div class=row><div class=chan data-ch='{r['number']}'><img src='/logo/{r['number']}.svg' alt=''>"
+            f"<span>{e(r['name'])}</span>{vlc.channel_link(r['number'], r['name'], base_url, t)}</div><div class=track>{''.join(cells)}</div></div>"
         )
     now_line = f"<div class=nowline style='left:{pct(now):.3f}%'></div>" if start <= now < end else ""
     day = datetime.fromtimestamp(start, tz)
@@ -88,22 +89,22 @@ def render_guide(schedules, t: Translator, style: str, now: float, offset_hours:
     refresh = "<meta http-equiv='refresh' content='120'>" if offset_hours == 0 else ""
     return f"""<!doctype html>
 <html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{refresh}<title>{e(title)} · HomeTV</title>{style}
+{refresh}<title>{e(title)} · HomeTV</title>{style}{vlc.SCRIPT}
 <style>
 main{{max-width:1400px}}
 .gnav{{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:12px 0}}.gnav a.on{{font-weight:700;text-decoration:none}}
 .guide{{position:relative;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow-x:auto}}
 .inner{{min-width:{max(700, int(hours * 220))}px;position:relative}}
 .row,.ruler{{display:flex;border-bottom:1px solid var(--line)}}
-.chan{{flex:0 0 150px;box-sizing:border-box;display:flex;gap:8px;align-items:center;padding:6px 8px;font-size:13px;font-weight:600;position:sticky;left:0;background:var(--card);z-index:2;border-right:1px solid var(--line)}}
-.chan img{{width:40px;height:30px}}
+.chan{{flex:0 0 180px;min-width:0;box-sizing:border-box;display:flex;gap:8px;align-items:center;padding:6px 8px;font-size:13px;font-weight:600;position:sticky;left:0;background:var(--card);z-index:2;border-right:1px solid var(--line)}}
+.chan>img{{width:40px;height:30px}}.chan span{{min-width:0;overflow-wrap:anywhere}}.chan .vlc{{margin-left:auto}}
 .track{{flex:1;position:relative;height:56px}}
 .ruler .track{{height:26px}}.tick{{position:absolute;top:5px;font-size:12px;color:var(--muted);transform:translateX(4px)}}
 .tick::before{{content:"";position:absolute;left:-4px;top:-5px;height:26px;border-left:1px solid var(--line)}}
 .prog{{position:absolute;top:4px;bottom:4px;overflow:hidden;text-align:left;padding:4px 6px;border-radius:6px;font-size:12px;line-height:1.25;background:var(--bg);border:1px solid var(--line);white-space:nowrap;cursor:pointer}}
 .prog b{{display:block;overflow:hidden;text-overflow:ellipsis}}.prog small{{color:var(--muted)}}
 .prog.now{{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}}.prog.past{{opacity:.55}}
-.overlay{{position:absolute;top:0;bottom:0;left:150px;right:0;pointer-events:none}}
+.overlay{{position:absolute;top:0;bottom:0;left:180px;right:0;pointer-events:none}}
 .nowline{{position:absolute;top:0;bottom:0;border-left:2px solid var(--accent);z-index:1}}
 #info{{display:flex;gap:16px}}#info img{{max-width:120px;border-radius:8px}}#info:empty{{display:none}}
 </style></head><body><main>
@@ -123,7 +124,7 @@ document.querySelectorAll('.prog').forEach(b => b.onclick = () => {{
   const p = G[b.dataset.ch][b.dataset.i];
   document.getElementById('info').innerHTML = (p.poster ? `<img src="${{esc(p.poster)}}" alt="">` : '') +
     `<div><b>${{esc(p.title)}}</b><div class=muted>${{esc(p.time)}}${{p.year ? ' · ' + p.year : ''}}${{p.genres.length ? ' · ' + esc(p.genres.join(', ')) : ''}}</div>` +
-    `<p>${{esc(p.plot)}}</p><a href="/stream/${{b.dataset.ch}}.ts">{e(t('ui.watch'))}</a></div>`;
+    `<p>${{esc(p.plot)}}</p>${{document.querySelector(`.chan[data-ch="${{b.dataset.ch}}"] .vlc`).outerHTML}} <a href="/stream/${{b.dataset.ch}}.ts">{e(t('ui.watch'))}</a></div>`;
 }});
 </script>
 </main></body></html>"""
@@ -134,13 +135,14 @@ REQUEST_KEYS = ["title", "help", "none", "channel", "search", "search_hint", "pi
                 "next_free", "take_suggestion"]
 
 
-def render_requests(t: Translator, style: str) -> str:
+def render_requests(t: Translator, style: str, base_url: str = "") -> str:
     """The "order a program" page; it talks to /api/requests."""
     e = html.escape
     labels = json.dumps({k: t(f"ui.requests.{k}") for k in REQUEST_KEYS}, ensure_ascii=False).replace("</", "<\\/")
+    vlc_link = json.dumps(vlc.channel_link("__NUMBER__", "__NAME__", base_url, t), ensure_ascii=False).replace("</", "<\\/")
     return f"""<!doctype html>
 <html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{e(t('ui.requests.title'))} · HomeTV</title>{style}
+<title>{e(t('ui.requests.title'))} · HomeTV</title>{style}{vlc.SCRIPT}
 <style>
 label{{font-size:12px;color:var(--muted);display:block;margin-top:10px}}
 input,select{{font:inherit;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}}
@@ -152,8 +154,10 @@ input,select{{font:inherit;box-sizing:border-box;padding:6px 8px;border:1px soli
 <h2>{e(t('ui.requests.upcoming'))}</h2><div id=list></div>
 <script>
 const L = {labels};
+const VLC = {vlc_link};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
+const vlcLink = (number, name) => VLC.replaceAll('__NUMBER__', number).replaceAll('__NAME__', () => esc(name));
 const fmt = ts => new Date(ts * 1000).toLocaleString([], {{weekday: 'short', hour: '2-digit', minute: '2-digit'}});
 let picked = null, channels = [];
 function nextHalfHour() {{
@@ -166,7 +170,7 @@ async function load() {{
   channels = d.channels;
   if (!channels.length) {{ $('form').innerHTML = `<p>${{esc(L.none)}}</p>`; }}
   else if (!$('q')) {{
-    $('form').innerHTML = `<label>${{esc(L.channel)}}</label><select id=ch>${{channels.map(c => `<option value="${{c.number}}">${{c.number}} · ${{esc(c.name)}}</option>`).join('')}}</select>
+    $('form').innerHTML = `<label>${{esc(L.channel)}}</label><select id=ch>${{channels.map(c => `<option value="${{c.number}}">${{c.number}} · ${{esc(c.name)}}</option>`).join('')}}</select> <span id=chvlc></span>
       <label>${{esc(L.search)}}</label><input id=q placeholder="${{esc(L.search_hint)}}" autocomplete=off><div id=results></div>
       <label>${{esc(L.when)}}</label><div class=row><label style="margin:0"><input type=radio name=when value=now> ${{esc(L.now)}}</label>
       <label style="margin:0"><input type=radio name=when value=at checked> ${{esc(L.at)}}</label><input type=datetime-local id=at value="${{nextHalfHour()}}"></div>
@@ -174,10 +178,12 @@ async function load() {{
     let timer;
     $('q').oninput = () => {{ clearTimeout(timer); timer = setTimeout(search, 250); }};
     $('order').onclick = order;
+    const showVlc = () => {{ const c = channels.find(c => c.number === Number($('ch').value)); $('chvlc').innerHTML = c ? vlcLink(c.number, c.name) : ''; }};
+    $('ch').onchange = showVlc; showVlc();
   }}
   const names = Object.fromEntries(channels.map(c => [c.number, c.name]));
   const now = Date.now() / 1000;
-  $('list').innerHTML = d.requests.length ? `<table><tbody>${{d.requests.map(q => `<tr><td>${{fmt(q.start)}}</td><td>${{q.channel}} · ${{esc(names[q.channel] || '')}}</td>
+  $('list').innerHTML = d.requests.length ? `<table><tbody>${{d.requests.map(q => `<tr><td>${{fmt(q.start)}}</td><td>${{q.channel}} · ${{esc(names[q.channel] || '')}} ${{q.channel in names ? vlcLink(q.channel, names[q.channel]) : ''}}</td>
     <td>${{esc(q.title)}}${{q.start <= now && now < q.end ? ` <b>${{esc(L.running)}}</b>` : ''}}</td>
     <td><button data-id=${{q.id}}>${{esc(L.delete)}}</button></td></tr>`).join('')}}</tbody></table>` : `<p class=muted>${{esc(L.empty)}}</p>`;
   document.querySelectorAll('#list button').forEach(b => b.onclick = async () => {{ await fetch(`/api/requests/${{b.dataset.id}}`, {{method: 'DELETE'}}); load(); }});
@@ -211,7 +217,7 @@ async function order(ev, at) {{
     const s = d.suggested_start;
     $('msg').innerHTML = `<span class=error>${{esc(L.error)}}: ${{esc(d.detail)}}</span><br>${{esc(L.next_free)}} <b>${{esc(clock(s))}}</b>
       <button id=take>${{esc(L.take_suggestion.replace('{{time}}', clock(s)))}}</button>`;
-    $('take').onclick = () => {{ $('ch').value = ch; picked = media; order(null, s); }};
+    $('take').onclick = () => {{ $('ch').value = ch; $('ch').onchange(); picked = media; order(null, s); }};
   }}
   else $('msg').innerHTML = `<span class=error>${{esc(L.error)}}: ${{esc(d.detail)}}</span>`;
   load();

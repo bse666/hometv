@@ -45,6 +45,18 @@ The playlist and the guide contain full links (`http://<address>/stream/1.ts`), 
 
 `http://<host>:8410` shows every channel with what is on now and next, the player URLs, library statistics, which encoder is in use, which channels are being watched, and the most recent log lines ("Problems only" filters warnings and errors). **TV guide** (`/guide`) shows all channels on a time line with what runs now and next; click a program for its description and poster. **Edit channels** opens an editor for `channels.yaml` with a live preview of which videos each channel gets; saving applies the channels immediately. The editor lists the channels on the left in their logo colours (a swipeable strip on phones) and shows one channel at a time, split into collapsible sections; the settings for all channels (transcoding, breaks, retro effects) sit at the top of the list. There is no login, so only expose the port inside your home network.
 
+### Open in VLC
+
+The cone icon next to a channel (channel list, TV guide, request page) opens it in VLC; the one next to the playlist address opens all channels. What happens depends on the device:
+
+| Device | Link |
+|---|---|
+| Android | opens the VLC app directly (`intent://`); if VLC is missing, Chrome offers it in the Play Store |
+| iPhone, iPad | opens the VLC app directly (`vlc-x-callback://`), after the browser asks once |
+| Windows, macOS, Linux | downloads a small `.m3u` file. If it opens in another program, set VLC as the default for `.m3u` files |
+
+The links use the [playlist address](#playlist-address), so phones need that to be the server's real address, not `localhost`.
+
 ## Subtitles, audio tracks and on-screen channel info
 
 - **Audio:** the track in the preferred language is used (`HOMETV_AUDIO_LANGUAGES`, by default from `HOMETV_LANGUAGE`), otherwise the file's default track. Channels can override this with `audio_language`.
@@ -479,10 +491,11 @@ Do not expose HomeTV directly to the internet; put it behind a VPN or a reverse 
 | Path | |
 |---|---|
 | `/` | status page |
-| `/playlist.m3u` | channel list for IPTV players |
+| `/playlist.m3u` | channel list for IPTV players (`?download=true` saves it as a file) |
 | `/guide`, `/api/guide` | TV guide as a web page / JSON (`offset`, `hours`) |
 | `/epg.xml` | XMLTV program guide |
 | `/stream/<number>.ts` | live channel stream (MPEG-TS) |
+| `/stream/<number>.m3u` | channel list with only this channel, to open it in a player |
 | `/logo/<number>.svg` | generated channel logo |
 | `/poster/<media id>` | local artwork of a video |
 | `/api/channels`, `/api/channels/<n>/schedule?hours=6` | channels and schedule as JSON |

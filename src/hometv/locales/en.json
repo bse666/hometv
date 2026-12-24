@@ -16,6 +16,8 @@
   "ui.format": "Format",
   "ui.videos": "Videos",
   "ui.watch": "Stream",
+  "ui.vlc.channel": "Open {name} in VLC",
+  "ui.vlc.playlist": "Open all channels in VLC",
   "ui.remaining": "{minutes} min left",
   "ui.library": "Library",
   "ui.duplicates": "{count} duplicate copies (one copy plays)",
