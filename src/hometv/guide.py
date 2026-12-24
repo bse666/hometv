@@ -6,7 +6,7 @@ import html
 import json
 from datetime import datetime, timedelta
 
-from . import vlc
+from . import qr, vlc
 from .i18n import Translator
 from .schedule import local_zone
 
@@ -66,10 +66,13 @@ def render_guide(schedules, t: Translator, style: str, now: float, offset_hours:
             if right - left < 0.25 and not p["now"]:
                 continue  # too short to see (idents, ads); the gap shows as track
             cls = "prog now" if p["now"] else ("prog past" if p["end"] <= now else "prog")
+            # What is on now opens in VLC (and shows its details); the rest only shows details.
+            tag, link = ("a", vlc.attributes(r["number"], base_url)) if p["now"] else ("button", "")
+            hint = f"{p['time']} {p['title']}" + (f" · {t('ui.vlc.channel', name=r['name'])}" if p["now"] else "")
             cells.append(
-                f"<button class='{cls}' style='left:{left:.3f}%;width:{max(right - left, 0.2):.3f}%' "
-                f"data-ch='{r['number']}' data-i='{i}' title='{e(p['time'])} {e(p['title'])}'>"
-                f"<b>{e(p['title'])}</b><small>{e(p['time'])}</small></button>"
+                f"<{tag} {link} class='{cls}' style='left:{left:.3f}%;width:{max(right - left, 0.2):.3f}%' "
+                f"data-ch='{r['number']}' data-i='{i}' title='{e(hint)}'>"
+                f"<b>{e(p['title'])}</b><small>{e(p['time'])}</small></{tag}>"
             )
         body.append(
             f"<div class=row><div class=chan data-ch='{r['number']}'><img src='/logo/{r['number']}.svg' alt=''>"
@@ -98,11 +101,11 @@ main{{max-width:1400px}}
 .inner{{min-width:{max(700, int(hours * 220))}px;position:relative}}
 .row,.ruler{{display:flex;border-bottom:1px solid var(--line)}}
 .chan{{flex:0 0 180px;min-width:0;box-sizing:border-box;display:flex;gap:8px;align-items:center;padding:6px 8px;font-size:13px;font-weight:600;position:sticky;left:0;background:var(--card);z-index:2;border-right:1px solid var(--line)}}
-.chan>img{{width:40px;height:30px}}.chan span{{min-width:0;overflow-wrap:anywhere}}.chan .vlc{{margin-left:auto}}
+.chan>img{{width:40px;height:30px}}.chan span{{min-width:0;overflow-wrap:anywhere;hyphens:auto}}.chan .vlc{{margin-left:auto}}
 .track{{flex:1;position:relative;height:56px}}
 .ruler .track{{height:26px}}.tick{{position:absolute;top:5px;font-size:12px;color:var(--muted);transform:translateX(4px)}}
 .tick::before{{content:"";position:absolute;left:-4px;top:-5px;height:26px;border-left:1px solid var(--line)}}
-.prog{{position:absolute;top:4px;bottom:4px;overflow:hidden;text-align:left;padding:4px 6px;border-radius:6px;font-size:12px;line-height:1.25;background:var(--bg);border:1px solid var(--line);white-space:nowrap;cursor:pointer}}
+.prog{{position:absolute;top:4px;bottom:4px;overflow:hidden;text-align:left;padding:4px 6px;border-radius:6px;font-size:12px;line-height:1.25;background:var(--bg);border:1px solid var(--line);white-space:nowrap;cursor:pointer;color:var(--fg);text-decoration:none;box-sizing:border-box}}
 .prog b{{display:block;overflow:hidden;text-overflow:ellipsis}}.prog small{{color:var(--muted)}}
 .prog.now{{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}}.prog.past{{opacity:.55}}
 .overlay{{position:absolute;top:0;bottom:0;left:180px;right:0;pointer-events:none}}
@@ -112,6 +115,7 @@ main{{max-width:1400px}}
 <p><a href="/">← {e(t('ui.editor.back'))}</a></p>
 <h1>{e(title)}</h1><div class=muted>{e(day.strftime('%Y-%m-%d'))} · {_hhmm(start, tz)}–{_hhmm(end, tz)}</div>
 <div class=gnav>{nav}<a href="/guide?hours={hours:g}">{e(t('ui.guide_page.now'))}</a><span class=muted>|</span>{sizes}</div>
+{qr.panel(base_url, '/guide', t)}
 <div class=guide><div class=inner>
 <div class=ruler><div class=chan></div><div class=track>{''.join(ticks)}</div></div>
 {''.join(body) or f"<p>{e(t('ui.no_channels'))}</p>"}
@@ -151,6 +155,7 @@ input,select{{font:inherit;box-sizing:border-box;padding:6px 8px;border:1px soli
 </style></head><body><main>
 <p><a href="/">← {e(t('ui.editor.back'))}</a> · <a href="/guide">{e(t('ui.guide_page.title'))}</a></p>
 <h1>⭐ {e(t('ui.requests.title'))}</h1><p class=muted>{e(t('ui.requests.help'))}</p>
+{qr.panel(base_url, '/requests', t)}
 <div id=form class=card></div>
 <h2>{e(t('ui.requests.upcoming'))}</h2><div id=list></div>
 <script>

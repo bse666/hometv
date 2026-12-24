@@ -55,7 +55,13 @@ The cone icon next to a channel (channel list, TV guide, request page) opens it 
 | iPhone, iPad | opens the VLC app directly (`vlc-x-callback://`), after the browser asks once |
 | Windows, macOS, Linux | downloads a small `.m3u` file. If it opens in another program, set VLC as the default for `.m3u` files |
 
+In the TV guide, clicking the program that is on now (highlighted) also opens its channel in VLC and shows its details below; other programs only show their details. On the start page the current title (▶) opens the channel too.
+
 The links use the [playlist address](#playlist-address), so phones need that to be the server's real address, not `localhost`.
+
+### QR code for phones
+
+**Show QR code for your phone** on the start page, TV guide and request page unfolds a code that opens that page on a phone or tablet in the same network. It also uses the [playlist address](#playlist-address); while that is `localhost`, the page asks for the real address instead.
 
 ## Subtitles, audio tracks and on-screen channel info
 

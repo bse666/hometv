@@ -15,7 +15,7 @@ import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import __version__, certification, channels as channels_mod, db, duplicates, logbuffer, security, transcode, vlc
+from . import __version__, certification, channels as channels_mod, db, duplicates, logbuffer, qr, security, transcode, vlc
 from .channels import Channel, ConfigError
 from .config import Settings
 from .address import AddressBook, is_loopback
@@ -545,7 +545,7 @@ main{max-width:1000px;margin:0 auto;padding:32px 20px}h1{margin:0;font-size:28px
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:600}
 td.num img{width:48px;height:36px;display:block}a{color:var(--accent)}code{font-size:13px;background:var(--line);padding:1px 5px;border-radius:4px}
 .bar{height:4px;background:var(--line);border-radius:2px;margin:6px 0 2px;max-width:260px}.bar span{display:block;height:100%;background:var(--accent);border-radius:2px}
-.links a{margin-right:16px}.error{color:#dc2626;font-weight:600}button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+summary{cursor:pointer}#qr svg{max-width:100%;height:auto;border-radius:8px}.links a{margin-right:16px}.error{color:#dc2626;font-weight:600}button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 pre{white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;max-height:420px;overflow:auto}
 .lvl-WARNING{color:#d97706}.lvl-ERROR,.lvl-CRITICAL{color:#dc2626}.ok{color:#16a34a;font-weight:600}
 textarea{width:100%;min-height:420px;box-sizing:border-box;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:12px}
@@ -574,7 +574,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
         rows.append(
             f"<tr><td class=num><img src='/logo/{ch.number}.svg' alt=''></td><td><b>{e(ch.name)}</b>"
             f"<div class=muted>{len(ch.items)} {e(t('ui.videos'))} · {e(ch.format)}</div>{block_note}</td>"
-            f"<td>{e(cur.item.display_title)}<div class=bar><span style='width:{pct:.0f}%'></span></div>"
+            f"<td><a {vlc.attributes(ch.number, base)} title='{e(t('ui.vlc.channel', name=ch.name))}'>▶ {e(cur.item.display_title)}</a><div class=bar><span style='width:{pct:.0f}%'></span></div>"
             f"<div class=muted>{e(t('ui.remaining', minutes=left))}</div></td>"
             f"<td class=muted>{e(nxt.item.display_title)}</td>"
             f"<td>{vlc.channel_link(ch.number, ch.name, base, t)} "
@@ -638,6 +638,7 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
 <p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code> {vlc.playlist_link(base, t)}</p>
 <p class=links><a href="/epg.xml">{e(t('ui.guide'))}</a> <code>{e(base)}/epg.xml</code></p>
 <p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a> <a href="/requests">⭐ {e(t('ui.requests.title'))}</a></p>
+{qr.panel(base, '/', t)}
 <h2>{e(t('ui.channels'))}</h2>{error}{table}<p class=muted>{source}</p>
 <p><a href="/channels/edit">{e(t('ui.edit_channels'))}</a></p>
 <h2>{e(t('ui.library'))}</h2><p>{summary}<br><span class=muted>{details}</span></p>{nfo_warning}
