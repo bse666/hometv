@@ -39,24 +39,32 @@ function vlcHref(url, type, ua, touchPoints) {
   return null;  // desktop: keep the .m3u download
 }
 document.addEventListener('click', ev => {
-  const a = ev.target.closest('a.vlc');
+  const a = ev.target.closest('a[data-url]');
   const href = a && vlcHref(a.dataset.url, a.dataset.type, navigator.userAgent, navigator.maxTouchPoints);
   if (href) a.href = href;
 }, true);
 </script>"""
 
 
-def _link(href: str, url: str, kind: str, label: str) -> str:
+def attributes(number: int | str, base_url: str) -> str:
+    """The attributes that make any ``<a>`` open a channel in VLC."""
+    return _attributes(f"/stream/{number}.m3u", f"{base_url.rstrip('/')}/stream/{number}.ts", STREAM_TYPE)
+
+
+def _attributes(href: str, url: str, kind: str) -> str:
+    return f'href="{html.escape(href)}" data-url="{html.escape(url)}" data-type="{kind}"'
+
+
+def _link(attrs: str, label: str) -> str:
     e = html.escape
-    return (f'<a class="vlc" href="{e(href)}" data-url="{e(url)}" data-type="{kind}" title="{e(label)}">'
+    return (f'<a class="vlc" {attrs} title="{e(label)}">'
             f'<img src="/vlc.svg" alt="{e(label)}"></a>')
 
 
 def channel_link(number: int | str, name: str, base_url: str, t: Translator) -> str:
-    return _link(f"/stream/{number}.m3u", f"{base_url.rstrip('/')}/stream/{number}.ts", STREAM_TYPE,
-                 t("ui.vlc.channel", name=name))
+    return _link(attributes(number, base_url), t("ui.vlc.channel", name=name))
 
 
 def playlist_link(base_url: str, t: Translator) -> str:
-    return _link("/playlist.m3u?download=true", f"{base_url.rstrip('/')}/playlist.m3u", PLAYLIST_TYPE,
+    return _link(_attributes("/playlist.m3u?download=true", f"{base_url.rstrip('/')}/playlist.m3u", PLAYLIST_TYPE),
                  t("ui.vlc.playlist"))

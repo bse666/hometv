@@ -16,6 +16,11 @@ Ideas that are agreed but not built yet. Roughly in priority order within each s
 - **Channel order, numbers, logos and groups.** Drag-and-drop ordering and renumbering in the web page, custom logo upload per channel (instead of the generated tile), and player groups (`group-title`) managed from the editor.
 - **"Up next" card.** A generated still or short clip between programs announcing the next one, as an additional break element.
 
+- **More players.** "Open in ..." links like the VLC ones for Kodi, Infuse, TiviMate and Jellyfin/Plex, as far as each app offers a way to open a stream or import a playlist.
+- **Preferred player.** Pick a player once; the browser remembers it and all icons use it.
+- **Copy link button.** Copy a channel's stream address, for players without a link format.
+- **Preview in the browser.** Watch a channel in a small player on the web page, without any app.
+
 ## Insights
 
 - **Viewer statistics.** Record what is watched when and on which channel (tune-ins, minutes watched, zapping) and show it on a statistics page.
