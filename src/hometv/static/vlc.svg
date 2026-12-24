@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- HomeTV's own "open in VLC" symbol: a traffic cone carrying a play button. -->
+  <rect x="5" y="49" width="54" height="10" rx="5" fill="#c2410c"/>
+  <path d="M27.6 7.4a4.6 4.6 0 0 1 8.8 0L50 51H14z" fill="#f97316"/>
+  <path d="M36.4 7.4 50 51H38L31 4.2a4.6 4.6 0 0 1 5.4 3.2z" fill="#ea580c"/>
+  <circle cx="32" cy="35" r="10.5" fill="#fff"/>
+  <path d="M29 29.6v10.8a.9.9 0 0 0 1.4.8l8-5.4a.9.9 0 0 0 0-1.6l-8-5.4a.9.9 0 0 0-1.4.8z" fill="#c2410c"/>
+</svg>

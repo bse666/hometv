@@ -15,7 +15,7 @@ import yaml
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import __version__, certification, channels as channels_mod, db, duplicates, logbuffer, security, transcode
+from . import __version__, certification, channels as channels_mod, db, duplicates, logbuffer, security, transcode, vlc
 from .channels import Channel, ConfigError
 from .config import Settings
 from .address import AddressBook, is_loopback
@@ -272,10 +272,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # --- IPTV ---------------------------------------------------------------
 
+    def m3u_response(chans: list[Channel], request: Request, filename: str | None) -> Response:
+        headers = {"Content-Disposition": f'attachment; filename="{filename}"'} if filename else None
+        return Response(m3u(chans, base_url(request)), media_type=vlc.PLAYLIST_TYPE, headers=headers)
+
     @app.get("/playlist.m3u")
     @app.get("/iptv.m3u")
-    def playlist(request: Request) -> Response:
-        return Response(m3u(registry.lineup().channels, base_url(request)), media_type="audio/x-mpegurl")
+    def playlist(request: Request, download: bool = False) -> Response:
+        """The channel list; ``download`` makes a browser save it instead of showing it."""
+        return m3u_response(registry.lineup().channels, request, "hometv.m3u" if download else None)
+
+    @app.get("/stream/{number:int}.m3u")
+    def channel_playlist(number: int, request: Request) -> Response:
+        """A channel list with just this channel, for opening it in a player."""
+        ch, _ = channel_or_404(number)
+        return m3u_response([ch], request, f"hometv-{number}.m3u")
 
     @app.get("/epg.xml")
     def epg(request: Request) -> Response:
@@ -287,6 +298,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/icon.svg")
     def icon() -> Response:
         return Response(APP_ICON, media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
+
+    @app.get("/vlc.svg")
+    def vlc_icon() -> Response:
+        return Response(vlc.ICON, media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> RedirectResponse:
@@ -448,8 +463,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             status(), logs.tail(60, log_level), log_level.upper(), address_source=source)
 
     @app.get("/guide", response_class=HTMLResponse)
-    def guide_page(offset: float = Query(0, ge=-48, le=168), hours: float = Query(6, ge=1, le=24)) -> str:
-        return render_guide(list(registry.lineup().schedules.values()), t, STYLE, time.time(), offset, hours)
+    def guide_page(request: Request, offset: float = Query(0, ge=-48, le=168), hours: float = Query(6, ge=1, le=24)) -> str:
+        return render_guide(list(registry.lineup().schedules.values()), t, STYLE, time.time(), offset, hours,
+                            base_url=base_url(request))
 
     @app.get("/api/guide")
     def guide_json(offset: float = Query(0, ge=-48, le=168), hours: float = Query(6, ge=1, le=24)) -> dict:
@@ -509,8 +525,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"deleted": request_id}
 
     @app.get("/requests", response_class=HTMLResponse)
-    def requests_page() -> str:
-        return render_requests(t, STYLE)
+    def requests_page(request: Request) -> str:
+        return render_requests(t, STYLE, base_url(request))
 
     @app.get("/channels/edit", response_class=HTMLResponse)
     def editor() -> str:
@@ -561,7 +577,8 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
             f"<td>{e(cur.item.display_title)}<div class=bar><span style='width:{pct:.0f}%'></span></div>"
             f"<div class=muted>{e(t('ui.remaining', minutes=left))}</div></td>"
             f"<td class=muted>{e(nxt.item.display_title)}</td>"
-            f"<td><a href='/stream/{ch.number}.ts'>{e(t('ui.watch'))}</a></td></tr>"
+            f"<td>{vlc.channel_link(ch.number, ch.name, base, t)} "
+            f"<a href='/stream/{ch.number}.ts'>{e(t('ui.watch'))}</a></td></tr>"
         )
     table = (
         f"<table><thead><tr><th>{e(t('ui.number'))}</th><th>{e(t('ui.name'))}</th><th>{e(t('ui.now'))}</th>"
@@ -614,11 +631,11 @@ def render_index(lineup: Lineup, stats: dict, base: str, settings: Settings, t: 
     return f"""<!doctype html>
 <html lang="{e(t.lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="30"><title>{e(t('ui.title'))}</title>
-{STYLE}</head><body><main>
+{STYLE}{vlc.SCRIPT}</head><body><main>
 <h1><img class=appicon src="/icon.svg" alt=""> {e(t('ui.title'))}</h1><div class=muted>{e(t('ui.subtitle'))}</div>
 <h2>{e(t('ui.setup'))}</h2>
 {address_html}
-<p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code></p>
+<p class=links><a href="/playlist.m3u">{e(t('ui.playlist'))}</a> <code>{e(base)}/playlist.m3u</code> {vlc.playlist_link(base, t)}</p>
 <p class=links><a href="/epg.xml">{e(t('ui.guide'))}</a> <code>{e(base)}/epg.xml</code></p>
 <p class=links><a href="/guide">📅 {e(t('ui.guide_page.title'))}</a> <a href="/requests">⭐ {e(t('ui.requests.title'))}</a></p>
 <h2>{e(t('ui.channels'))}</h2>{error}{table}<p class=muted>{source}</p>
