@@ -42,6 +42,7 @@ def guide_data(schedules, start: float, end: float, now: float, tz) -> list[dict
 
 def render_guide(schedules, t: Translator, style: str, now: float, offset_hours: float = 0.0,
                  hours: float = 6.0, tz=None, base_url: str = "") -> str:
+    offset_hours, hours = float(offset_hours), float(hours)  # they end up in the page's links: numbers only
     tz = tz or local_zone()
     start = window_start(now, offset_hours, tz)
     end = start + hours * 3600
